@@ -122,13 +122,22 @@ class Daemon:
     def _repair_runner_limit(self) -> None:
         """Undo the Windows logon task's default 72h cap (canonical only)."""
         try:
-            from .installer import repair_runner_limit
-            state = repair_runner_limit(self.state_dir)
+            from .installer import repair_runner_limit_detail
+            state, detail = repair_runner_limit_detail(self.state_dir)
+            detail = " ".join((detail or "").split())[:300]
             if state is True:
-                log.info("cleared the Windows logon task's 72h execution cap")
+                if detail:
+                    log.info("cleared the Windows logon task's execution "
+                             "cap (%s)", detail)
+                else:
+                    log.info("Windows logon task execution cap is unlimited")
             elif state is False:
                 log.warning("could not clear the Windows logon task's 72h "
-                            "execution cap; re-run `codex-autoresume install`")
+                            "execution cap (%s); Task Scheduler will stop "
+                            "this daemon after 72h — run `codex-autoresume "
+                            "install` from an elevated terminal", detail)
+            else:
+                log.debug("no Windows logon task to repair (%s)", detail)
         except Exception:
             log.debug("runner execution cap check failed", exc_info=True)
 

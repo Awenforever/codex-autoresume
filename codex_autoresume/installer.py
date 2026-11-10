@@ -74,12 +74,36 @@ def _quote(argv: list[str]) -> str:
 
 
 # `schtasks /Create` gives ONLOGON tasks the default three-day execution
-# cap. The daemon is meant to run until logoff, so leaving it in place kills
-# the panel on day three with no daemon.log entry explaining why.
+# cap. The daemon is meant to run until logoff, so installs register the
+# task with an explicit unlimited setting; the repair below stays for tasks
+# created by older installers.
+_CREATE_TASK_PS = (
+    "$ErrorActionPreference='Stop';"
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+    "try {"
+    "$u=[Security.Principal.WindowsIdentity]::GetCurrent().Name;"
+    "$a=New-ScheduledTaskAction -Execute %s -Argument %s;"
+    "$t=New-ScheduledTaskTrigger -AtLogOn -User $u;"
+    "$p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive "
+    "-RunLevel Limited;"
+    "$s=New-ScheduledTaskSettingsSet "
+    "-ExecutionTimeLimit ([TimeSpan]::Zero) "
+    "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+    "-StartWhenAvailable -MultipleInstances IgnoreNew;"
+    "Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t "
+    "-Principal $p -Settings $s -Force | Out-Null;"
+    "$now=(Get-ScheduledTask -TaskName '%s' -ErrorAction Stop)"
+    ".Settings.ExecutionTimeLimit;"
+    "if ($now -eq 'PT0S' -or -not $now) {'OK'} "
+    "else {'FAIL: registered cap ' + $now}"
+    "} catch {'FAIL: ' + $_.Exception.Message}"
+)
 _TASK_LIMIT_PS = (
     "$ErrorActionPreference='Stop';"
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
     "try {$t=Get-ScheduledTask -TaskName '%s' -ErrorAction Stop}"
-    "catch {'ABSENT'; exit 0};"
+    "catch {if ($_.FullyQualifiedErrorId -like '*NotFound*') "
+    "{'ABSENT'; exit 0}; 'FAIL: ' + $_.Exception.Message; exit 0};"
     "$cur=$t.Settings.ExecutionTimeLimit;"
     "if ($cur -eq 'PT0S' -or -not $cur) {'OK'; exit 0};"
     "try {"
@@ -88,9 +112,11 @@ _TASK_LIMIT_PS = (
     "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
     "-StartWhenAvailable -MultipleInstances IgnoreNew;"
     "Set-ScheduledTask -TaskName '%s' -Settings $s -ErrorAction Stop | Out-Null"
-    "} catch {'FAIL'; exit 0};"
-    "$now=(Get-ScheduledTask -TaskName '%s').Settings.ExecutionTimeLimit;"
-    "if ($now -eq 'PT0S' -or -not $now) {'OK'} else {'FAIL:' + $now}"
+    "} catch {'FAIL: ' + $_.Exception.Message; exit 0};"
+    "try {$now=(Get-ScheduledTask -TaskName '%s').Settings.ExecutionTimeLimit}"
+    "catch {'FAIL: ' + $_.Exception.Message; exit 0};"
+    "if ($now -eq 'PT0S' -or -not $now) {'FIXED: was ' + $cur} "
+    "else {'FAIL: cap is ' + $now}"
 )
 _TASK_LIMIT_READ_PS = (
     "try {(Get-ScheduledTask -TaskName '%s' -ErrorAction Stop)"
@@ -112,17 +138,58 @@ def _last_line(stdout: str | None) -> str:
     return lines[-1] if lines else ""
 
 
-def _ensure_task_unlimited_nt() -> bool | None:
+def _one_line(text: str | None, limit: int = 300) -> str:
+    return " ".join((text or "").split())[:limit]
+
+
+def _ps_quote(value: str | Path) -> str:
+    return "'%s'" % str(value).replace("'", "''")
+
+
+def _result_detail(result) -> str:
+    return _one_line(_last_line(result.stdout) or _last_line(result.stderr))
+
+
+def _register_task_unlimited_nt(pythonw: str, launcher: str | Path
+                                ) -> tuple[bool, str]:
+    """Register the logon task without an execution limit.
+
+    Works without elevation for per-user tasks; older admin-owned tasks may
+    still be denied, in which case the caller falls back to the Startup
+    shortcut. The detail is surfaced so a failure is never silent.
+    """
+    script = _CREATE_TASK_PS % (
+        _ps_quote(pythonw),
+        _ps_quote('"%s"' % launcher),
+        TASK_NAME, TASK_NAME,
+    )
     try:
-        r = _powershell(_TASK_LIMIT_PS % (TASK_NAME, TASK_NAME, TASK_NAME))
-    except (OSError, subprocess.SubprocessError):
-        return False
+        r = _powershell(script)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, _one_line("powershell failed: %s" % e)
     token = _last_line(r.stdout)
     if token == "OK":
-        return True
+        return True, ""
+    return False, _result_detail(r) or "no output from powershell"
+
+
+def _ensure_task_unlimited_nt_detail() -> tuple[bool | None, str]:
+    try:
+        r = _powershell(_TASK_LIMIT_PS % (TASK_NAME, TASK_NAME, TASK_NAME))
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, _one_line("powershell failed: %s" % e)
+    token = _last_line(r.stdout)
+    if token == "OK":
+        return True, ""
+    if token.startswith("FIXED"):
+        return True, token.split(":", 1)[1].strip()
     if token == "ABSENT":
-        return None
-    return False
+        return None, "no logon task"
+    return False, _result_detail(r) or "no output from powershell"
+
+
+def _ensure_task_unlimited_nt() -> bool | None:
+    return _ensure_task_unlimited_nt_detail()[0]
 
 
 def ensure_task_unlimited() -> bool | None:
@@ -148,17 +215,22 @@ def task_time_limit() -> str | None:
     return _task_time_limit_nt()
 
 
-def repair_runner_limit(state_dir: str) -> bool | None:
-    """Best-effort cap repair for the canonical instance only."""
+def repair_runner_limit_detail(state_dir: str) -> tuple[bool | None, str]:
+    """Best-effort cap repair for the canonical instance, with a reason."""
     from .config import default_state_dir
     try:
         canonical = (os.path.abspath(state_dir)
                      == os.path.abspath(default_state_dir()))
-    except OSError:
-        return None
+    except OSError as e:
+        return None, _one_line("state dir check failed: %s" % e)
     if not canonical:
-        return None
-    return ensure_task_unlimited()
+        return None, "not the canonical instance"
+    return _ensure_task_unlimited_nt_detail()
+
+
+def repair_runner_limit(state_dir: str) -> bool | None:
+    """Best-effort cap repair for the canonical instance only."""
+    return repair_runner_limit_detail(state_dir)[0]
 
 
 def install(state_dir: str | None = None) -> str:
@@ -286,11 +358,32 @@ def _start_detached(argv: list[str]) -> None:
                      cwd=str(Path.home()))
 
 
+def _remove_startup_shortcut() -> None:
+    lnk = _startup_lnk_path()
+    if not lnk.exists():
+        return
+    try:
+        lnk.unlink()
+    except OSError:
+        pass
+
+
 def _install_windows(state_dir: str | None) -> str:
     sd = state_dir or os.path.join(os.path.expanduser("~"),
                                    ".codex-autoresume")
     launcher = _write_launcher(sd)
-    cmd = '"%s" "%s"' % (_pythonw(), launcher)
+    py = _pythonw()
+    cmd = '"%s" "%s"' % (py, launcher)
+    registered, detail = _register_task_unlimited_nt(py, launcher)
+    if registered:
+        _remove_startup_shortcut()
+        subprocess.run(["schtasks", "/Run", "/TN", TASK_NAME],
+                       capture_output=True)
+        return ("scheduled task '%s' created at logon with no execution "
+                "limit and started now (runs: %s)" % (TASK_NAME, cmd))
+    # Older Windows builds lock an admin-owned task down; fall back to the
+    # legacy schtasks creation, then to a per-user Startup shortcut when the
+    # default 72h cap cannot be lifted.
     create = ["schtasks", "/Create", "/TN", TASK_NAME, "/TR", cmd,
               "/SC", "ONLOGON", "/F"]
     out = subprocess.run(
@@ -303,37 +396,39 @@ def _install_windows(state_dir: str | None) -> str:
             return ("scheduled task '%s' created at logon, 72h execution "
                     "cap cleared, and started now (runs: %s)"
                     % (TASK_NAME, cmd))
-        # The default cap would kill the daemon after three days. The
-        # Startup shortcut has no such cap, so prefer it when the task
-        # cannot be uncapped (e.g. a locked-down machine).
-        subprocess.run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
-                       capture_output=True)
-        _start_detached([_pythonw(), launcher])
-        if _create_startup_shortcut(_pythonw(), '"%s"' % launcher):
-            return ("logon task could not be uncapped (Windows default 72h); "
-                    "removed it and installed Startup shortcut '%s' instead, "
-                    "daemon started now (runs: %s)"
-                    % (_startup_lnk_path(), cmd))
+        removed = subprocess.run(
+            ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
+            capture_output=True).returncode == 0
+        _start_detached([py, launcher])
+        if _create_startup_shortcut(py, '"%s"' % launcher):
+            note = "" if removed else (
+                " The existing logon task could not be removed without "
+                "elevation; run `codex-autoresume install` from an elevated "
+                "terminal to replace it.")
+            return ("could not register an unlimited logon task (%s) or "
+                    "clear the Windows 72h default; installed Startup "
+                    "shortcut '%s' and started the daemon now (runs: %s).%s"
+                    % (detail or "denied", _startup_lnk_path(), cmd, note))
         # Keep at least one autostart path; the next install can retry.
         subprocess.run(
             create,
             capture_output=True, text=True, encoding="utf-8", errors="replace")
         subprocess.run(["schtasks", "/Run", "/TN", TASK_NAME],
                        capture_output=True)
-        return ("could not clear the logon task's 72h cap and the Startup "
-                "shortcut failed; daemon started now, but Windows will stop "
-                "it after 3 days — re-run `codex-autoresume install` "
-                "(runs: %s)" % cmd)
-    # ONLOGON tasks can require elevation on locked-down machines; fall
-    # back to a per-user Startup shortcut + start the daemon right now.
-    _start_detached([_pythonw(), launcher])
-    if _create_startup_shortcut(_pythonw(), '"%s"' % launcher):
-        return ("logon scheduled task was denied (needs admin); installed "
-                "Startup shortcut '%s' and started the daemon now (runs: %s)"
-                % (_startup_lnk_path(), cmd))
-    return ("logon task denied and Startup shortcut failed; daemon started "
-            "now only — autostart must be configured manually (runs: %s)"
-            % cmd)
+        return ("could not register an unlimited logon task (%s) and the "
+                "Startup shortcut failed; daemon started now, but Windows "
+                "will stop it after 3 days — re-run `codex-autoresume "
+                "install` from an elevated terminal (runs: %s)"
+                % (detail or "denied", cmd))
+    # ONLOGON creation was denied too; use the per-user Startup shortcut.
+    _start_detached([py, launcher])
+    if _create_startup_shortcut(py, '"%s"' % launcher):
+        return ("logon scheduled task was denied (%s); installed Startup "
+                "shortcut '%s' and started the daemon now (runs: %s)"
+                % (detail or "needs admin", _startup_lnk_path(), cmd))
+    return ("logon task denied (%s) and Startup shortcut failed; daemon "
+            "started now only — autostart must be configured manually "
+            "(runs: %s)" % (detail or "needs admin", cmd))
 
 
 # -------------------------------------------------------------------- macos

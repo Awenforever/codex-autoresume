@@ -130,14 +130,16 @@ codex plugin add codex-autoresume-guard@codex-autoresume   # 3. plugin
 codex-autoresume install                         # 4. background daemon
 ```
 
-Step 4 needs no administrator: when the logon scheduled task is denied, the
-installer falls back to a per-user Startup-folder shortcut and starts the
-daemon immediately. The plugin alone does not start the panel — step 4 is
-what registers and starts the daemon. On Windows the installer also clears
-the logon task's default 72-hour execution cap; without that, Task Scheduler
-silently stops the daemon on day three and the panel starts refusing
-connections. `codex-autoresume doctor` reports the cap and whether the panel
-is reachable.
+Step 4 needs no administrator for a fresh per-user install: the installer
+registers the logon task with no execution limit and falls back to a per-user
+Startup-folder shortcut when Task Scheduler denies it. The plugin alone does
+not start the panel — step 4 is what registers and starts the daemon. If the
+machine still carries an old admin-owned task with Windows' default 72-hour
+execution cap, the daemon cannot lift it without elevation (it now logs the
+exact denial, but Task Scheduler still stops it on day three) — run
+`codex-autoresume install` once from an elevated terminal to replace that
+task. `codex-autoresume doctor` reports the cap and whether the panel is
+reachable.
 
 Then open **http://127.0.0.1:8765** in the Codex sidebar browser (or any
 local browser) and flip **Auto-resume** on the conversations you want
@@ -333,8 +335,10 @@ enabled = true              # red-dot self-update in the panel
   /TN codex-autoresume`.
 - **Panel dies after about three days** — older Windows installs left the
   logon task's default 72-hour execution cap in place, so Task Scheduler
-  killed the daemon. Upgrade to 0.3.63+ (the daemon clears the cap at
-  startup) or re-run `codex-autoresume install`; `doctor` shows the cap.
+  killed the daemon. New installs register the task without a limit; an
+  existing admin-owned task must be replaced once from an elevated terminal
+  (`codex-autoresume install`), because the daemon cannot lift the cap
+  without elevation. `doctor` shows the cap.
 - **MCP tools missing in the app** — reinstall the plugin
   (`codex plugin add …`); the MCP server is spawned via the
   `codex-autoresume-mcp` console script, so it must be on PATH (re-run
@@ -388,7 +392,7 @@ codex plugin add codex-autoresume-guard@codex-autoresume   # 3. 安装插件
 codex-autoresume install                         # 4. 后台守护
 ```
 
-第 4 步**不需要管理员**：登录计划任务被拒时自动回退为当前用户「启动」文件夹快捷方式，并立即启动守护。**只装插件不会启动面板**——第 4 步才注册并启动守护。Windows 上安装器还会清除登录任务默认的 **72 小时执行上限**；不清除的话，任务计划程序会在第 3 天静默终止守护，面板随后拒绝连接。`codex-autoresume doctor` 会报告该上限以及面板是否可达。
+第 4 步**一般不需要管理员**：安装器会用 `Register-ScheduledTask` 注册一个**无执行时限**的登录任务，被拒时回退为当前用户「启动」文件夹快捷方式并立即启动守护。**只装插件不会启动面板**——第 4 步才注册并启动守护。若机器上还留着旧版的管理员任务（带 Windows 默认的 **72 小时执行上限**），非管理员身份的守护无法清除它（现在会把拒绝原因写进日志，但任务计划程序仍会在第 3 天终止守护）——请在**管理员终端**里重跑一次 `codex-autoresume install` 替换旧任务。`codex-autoresume doctor` 会报告该上限以及面板是否可达。
 
 然后在 Codex 侧栏浏览器打开 **http://127.0.0.1:8765**，给想守护的会话打开 **守护** 开关即可——守护按会话手动开启。
 
@@ -536,7 +540,7 @@ enabled = true              # 面板红点自更新
 
 - **面板显示 `--`** —— 该项当前不可测（如刚重启、样本不足）；采样够了自动出现。刻意不编数字。
 - **面板拒绝连接** —— 守护进程没在运行。先跑 `codex-autoresume doctor`；若命令不存在，说明只装了插件（在仓库里 `pip install .`，再 `codex-autoresume install`）。Windows 登录任务只是停了的话，可 `schtasks /Run /TN codex-autoresume`。
-- **面板约 3 天后打不开** —— 旧版 Windows 安装留下了登录任务默认的 72 小时执行上限，任务计划程序把守护杀掉了。升级到 0.3.63+（启动时自动清除）或重跑 `codex-autoresume install`；`doctor` 会显示该上限。
+- **面板约 3 天后打不开** —— 旧版 Windows 安装留下了登录任务默认的 72 小时执行上限，任务计划程序把守护杀掉了。0.4.8+ 安装器会直接注册无时限任务；旧的管理员任务需在**管理员终端**重跑 `codex-autoresume install` 替换（启动自修复遇到拒绝会把原因写进日志，但非管理员无法清除旧任务）。`doctor` 会显示该上限。
 - **应用里 MCP 工具缺失** —— 重装插件（`codex plugin add …`）；MCP 通过 `codex-autoresume-mcp` 命令拉起，须在 PATH 上（用同一个 Python 重跑 `pip install .`）。
 - **Codex 自动更新后** —— schema 可能漂移；跑 `codex-autoresume doctor`，异常请提 issue。
 - **8765 端口被占** —— 改配置里的 `[control_api] port`。

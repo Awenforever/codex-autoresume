@@ -1,4 +1,4 @@
-"""Windows runner: clear schtasks' default 72h execution cap."""
+"""Windows runner: register a logon task without schtasks' 72h default cap."""
 
 import subprocess
 import tempfile
@@ -19,6 +19,13 @@ class TaskLimitTest(unittest.TestCase):
                                return_value=_cp("OK\n")):
             self.assertIs(installer._ensure_task_unlimited_nt(), True)
 
+    def test_reports_previous_cap_when_fixed(self):
+        with mock.patch.object(installer, "_powershell",
+                               return_value=_cp("FIXED: was PT72H\n")):
+            state, detail = installer._ensure_task_unlimited_nt_detail()
+        self.assertIs(state, True)
+        self.assertEqual(detail, "was PT72H")
+
     def test_absent_task(self):
         with mock.patch.object(installer, "_powershell",
                                return_value=_cp("ABSENT\n")):
@@ -29,10 +36,24 @@ class TaskLimitTest(unittest.TestCase):
                                return_value=_cp("FAIL:PT72H\n")):
             self.assertIs(installer._ensure_task_unlimited_nt(), False)
 
+    def test_failure_keeps_the_error_detail(self):
+        with mock.patch.object(installer, "_powershell",
+                               return_value=_cp("FAIL: Access is denied.\n")):
+            state, detail = installer._ensure_task_unlimited_nt_detail()
+        self.assertIs(state, False)
+        self.assertIn("Access is denied", detail)
+
     def test_powershell_error(self):
         with mock.patch.object(installer, "_powershell",
                                side_effect=OSError("no powershell")):
             self.assertIs(installer._ensure_task_unlimited_nt(), False)
+
+    def test_powershell_error_keeps_detail(self):
+        with mock.patch.object(installer, "_powershell",
+                               side_effect=OSError("no powershell")):
+            state, detail = installer._ensure_task_unlimited_nt_detail()
+        self.assertIs(state, False)
+        self.assertIn("no powershell", detail)
 
     def test_read_limit(self):
         with mock.patch.object(installer, "_powershell",
@@ -51,22 +72,65 @@ class TaskLimitTest(unittest.TestCase):
         self.assertIn(installer.TASK_NAME, script)
 
 
+class RegisterTaskTest(unittest.TestCase):
+    def _register(self, ps_result=None, ps_error=None):
+        ps = mock.Mock(return_value=ps_result, side_effect=ps_error)
+        with mock.patch.object(installer, "_powershell", ps):
+            result = installer._register_task_unlimited_nt(
+                "pythonw.exe", Path("C:/state/daemon_launcher.py"))
+        return result, ps
+
+    def test_ok(self):
+        (ok, detail), ps = self._register(_cp("OK\n"))
+        self.assertIs(ok, True)
+        self.assertEqual(detail, "")
+        script = ps.call_args.args[0]
+        self.assertIn("Register-ScheduledTask", script)
+        self.assertIn("-ExecutionTimeLimit ([TimeSpan]::Zero)", script)
+        self.assertIn(installer.TASK_NAME, script)
+
+    def test_failure_surfaces_the_error(self):
+        (ok, detail), _ = self._register(_cp("FAIL: Access is denied.\n"))
+        self.assertIs(ok, False)
+        self.assertIn("Access is denied", detail)
+
+    def test_missing_output_is_not_success(self):
+        (ok, detail), _ = self._register(_cp(""))
+        self.assertIs(ok, False)
+        self.assertIn("no output", detail)
+
+    def test_powershell_error(self):
+        (ok, detail), _ = self._register(ps_error=OSError("no powershell"))
+        self.assertIs(ok, False)
+        self.assertIn("no powershell", detail)
+
+
 class RepairGateTest(unittest.TestCase):
     def test_canonical_instance_repairs(self):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch("codex_autoresume.config.default_state_dir",
                            return_value=d), \
-                mock.patch.object(installer, "ensure_task_unlimited",
-                                  return_value=True) as ensure:
+                mock.patch.object(installer, "_ensure_task_unlimited_nt_detail",
+                                  return_value=(True, "")) as ensure:
             self.assertIs(installer.repair_runner_limit(d), True)
             ensure.assert_called_once_with()
+
+    def test_canonical_instance_reports_the_failure_reason(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("codex_autoresume.config.default_state_dir",
+                           return_value=d), \
+                mock.patch.object(installer, "_ensure_task_unlimited_nt_detail",
+                                  return_value=(False, "FAIL: denied")):
+            self.assertEqual(installer.repair_runner_limit_detail(d),
+                             (False, "FAIL: denied"))
 
     def test_sandbox_instance_does_not_touch_the_task(self):
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as other, \
                 mock.patch("codex_autoresume.config.default_state_dir",
                            return_value=other), \
-                mock.patch.object(installer, "ensure_task_unlimited") as ensure:
+                mock.patch.object(installer,
+                                  "_ensure_task_unlimited_nt_detail") as ensure:
             self.assertIsNone(installer.repair_runner_limit(d))
             ensure.assert_not_called()
 
@@ -79,7 +143,8 @@ class WindowsInstallTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _install(self, create_rc=0, uncap=True, shortcut=True):
+    def _install(self, register=(False, "FAIL: Access is denied."),
+                 create_rc=0, uncap=True, shortcut=True):
         calls = []
 
         def fake_run(argv, *a, **kw):
@@ -96,33 +161,52 @@ class WindowsInstallTest(unittest.TestCase):
                 mock.patch.object(installer, "_start_detached") as detached, \
                 mock.patch.object(installer, "_create_startup_shortcut",
                                   return_value=shortcut) as lnk, \
+                mock.patch.object(installer, "_remove_startup_shortcut") as rm, \
+                mock.patch.object(installer, "_register_task_unlimited_nt",
+                                  return_value=register) as reg, \
                 mock.patch.object(installer, "ensure_task_unlimited",
                                   return_value=uncap) as ensure, \
                 mock.patch("codex_autoresume.installer.subprocess.run",
                            side_effect=fake_run):
             msg = installer._install_windows(self.sd)
-        return msg, calls, detached, lnk, ensure
+        return msg, calls, detached, lnk, rm, reg, ensure
 
-    def test_success_clears_cap_before_start(self):
-        msg, calls, detached, lnk, _ = self._install()
+    def test_prefers_unlimited_registration(self):
+        msg, calls, detached, lnk, rm, reg, ensure = self._install(
+            register=(True, ""))
+        self.assertIn("no execution limit", msg)
+        self.assertIn(["schtasks", "/Run", "/TN", installer.TASK_NAME], calls)
+        self.assertFalse([c for c in calls if c[:2] == ["schtasks", "/Create"]])
+        detached.assert_not_called()
+        lnk.assert_not_called()
+        rm.assert_called_once_with()
+        reg.assert_called_once()
+        ensure.assert_not_called()
+
+    def test_legacy_success_clears_cap_before_start(self):
+        msg, calls, detached, lnk, rm, _, _ = self._install()
         self.assertIn("72h execution cap cleared", msg)
         self.assertIn(["schtasks", "/Run", "/TN", installer.TASK_NAME], calls)
         self.assertNotIn(["schtasks", "/Delete", "/TN", installer.TASK_NAME,
                           "/F"], calls)
         detached.assert_not_called()
         lnk.assert_not_called()
+        rm.assert_not_called()
 
     def test_uncappable_task_falls_back_to_startup_shortcut(self):
-        msg, calls, detached, lnk, _ = self._install(uncap=False)
+        msg, calls, detached, lnk, _, _, _ = self._install(uncap=False)
         self.assertIn("Startup shortcut", msg)
+        self.assertIn("Access is denied", msg)
         self.assertIn(["schtasks", "/Delete", "/TN", installer.TASK_NAME,
                        "/F"], calls)
         detached.assert_called_once()
         lnk.assert_called_once()
 
     def test_both_fallbacks_fail_recreates_task_and_warns(self):
-        msg, calls, detached, lnk, _ = self._install(uncap=False, shortcut=False)
+        msg, calls, detached, lnk, _, _, _ = self._install(
+            uncap=False, shortcut=False)
         self.assertIn("re-run `codex-autoresume install`", msg)
+        self.assertIn("elevated terminal", msg)
         self.assertEqual(
             len([c for c in calls if c[:2] == ["schtasks", "/Create"]]), 2)
         self.assertIn(["schtasks", "/Run", "/TN", installer.TASK_NAME], calls)
@@ -130,8 +214,9 @@ class WindowsInstallTest(unittest.TestCase):
         lnk.assert_called_once()
 
     def test_denied_task_never_probes_the_cap(self):
-        msg, calls, detached, lnk, ensure = self._install(create_rc=1)
+        msg, calls, detached, lnk, _, _, ensure = self._install(create_rc=1)
         self.assertIn("denied", msg)
+        self.assertIn("Access is denied", msg)
         ensure.assert_not_called()
         detached.assert_called_once()
         lnk.assert_called_once()

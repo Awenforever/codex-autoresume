@@ -134,12 +134,14 @@ In any Codex conversation:
 ## Process management / 进程管理
 
 - Panel unreachable = the daemon is not running. Run `codex-autoresume
-  doctor` first, then `codex-autoresume install` (this also clears a legacy
-  Windows logon task's 72-hour execution cap) or `schtasks /Run /TN
-  codex-autoresume` (Windows).
+  doctor` first, then `codex-autoresume install` (it registers the Windows
+  logon task without an execution limit; a legacy admin-owned task needs one
+  elevated run to be replaced) or `schtasks /Run /TN codex-autoresume`
+  (Windows).
 - 面板连不上 = 守护进程未运行：先跑 `codex-autoresume doctor`，再执行
-  `codex-autoresume install`（同时清除旧版 Windows 登录任务默认的 72 小时
-  执行上限），或 `schtasks /Run /TN codex-autoresume`（Windows）。
+  `codex-autoresume install`（会注册无执行时限的 Windows 登录任务；旧版的
+  管理员任务需在管理员终端运行一次以替换），或
+  `schtasks /Run /TN codex-autoresume`（Windows）。
 - If `codex-autoresume` itself is missing, only the plugin is installed:
   `pip install .` in the repository, then `codex-autoresume install`. /
   若 `codex-autoresume` 命令不存在，说明只装了插件：在仓库里 `pip install .`，

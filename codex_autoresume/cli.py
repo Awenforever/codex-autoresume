@@ -334,8 +334,9 @@ def cmd_doctor(args) -> int:
         limit = task_time_limit()
         if limit and limit.upper() != "PT0S":
             print("[warn] runner cap  : %s — Windows stops the daemon after "
-                  "this; run `codex-autoresume install` (0.3.63+ clears it)"
-                  % limit)
+                  "this; run `codex-autoresume install` to re-register without "
+                  "a cap (from an elevated terminal if the task is "
+                  "admin-owned)" % limit)
         elif limit == "PT0S":
             print("[ok] runner cap  : unlimited")
         else:

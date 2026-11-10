@@ -132,12 +132,14 @@ If the current conversation cannot be found, show the conversation list
 
 If the tools report the control API is unreachable, the daemon is not running.
 Run `codex-autoresume doctor` first, then `codex-autoresume install` (idempotent;
-it also clears a legacy Windows logon task's 72-hour execution cap) or
+it registers the Windows logon task without an execution limit — a legacy
+admin-owned task needs one elevated run to be replaced) or
 `schtasks /Run /TN codex-autoresume` (Windows). If the `codex-autoresume`
 command itself is missing, only the plugin is installed: run `pip install .`
 in the repository, then `codex-autoresume install`.
 若工具报告控制 API 不可达，说明守护进程未运行。先跑 `codex-autoresume doctor`，
-再执行 `codex-autoresume install`（幂等，同时清除旧版 Windows 登录任务默认的
-72 小时执行上限），或 `schtasks /Run /TN codex-autoresume`（Windows）。若
+再执行 `codex-autoresume install`（幂等，会注册无执行时限的 Windows 登录任务；
+旧版管理员任务需在管理员终端运行一次以替换），或
+`schtasks /Run /TN codex-autoresume`（Windows）。若
 `codex-autoresume` 命令本身不存在，说明只装了插件：在仓库里 `pip install .`，
 再执行 `codex-autoresume install`。
