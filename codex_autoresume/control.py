@@ -576,8 +576,9 @@ postAt:"动态发布时间",exhausted:"已耗尽",newsWin:"近 48 小时",clkLoc
 tipModel:"每次自动恢复时使用的模型/推理强度；选「继承」则沿用对话自身设置",
 tipModelGoal:"/goal 会话由桌面应用驱动，固定沿用对话自身设置，因此锁定为继承",g_usage_limited:"额度受限",g_budget_limited:"预算受限",g_active:"运行中",
 g_paused:"已暂停",g_blocked:"受阻",g_complete:"已完成",
-phWatching:"守护中",phQuota:"等待额度",phCapacity:"等待容量",phBudget:"等待预算",phRunning:"运行中",phDelivered:"已续跑",phStage:"阶段完成",phCompleted:"✓ 已完成",phPaused:"已暂停",phStopped:"已停止",phBlocked:"受阻",
+phWatching:"守护中",phQuota:"等待额度",phCapacity:"等待容量",phBudget:"等待预算",phRunning:"运行中",phDelivered:"已续跑",phStage:"阶段完成",phCompleted:"✓ 已完成",phPaused:"已暂停",phStopped:"已停止",phBlocked:"受阻",phOff:"未守护",
 phTipWatching:"守护已开启，等待下一次中断；当前没有需要续跑的内容。",
+phTipOff:"守护已关闭：额度重置后不会自动继续这个会话。",
 phTipQuota:"额度窗口已耗尽，重置后会自动继续。",
 phTipCapacity:"模型容量不足，守护会自动重试。",
 phTipBudget:"目标预算已耗尽，守护等待预算恢复。",
@@ -619,8 +620,9 @@ postAt:"post publication time",exhausted:"Exhausted",newsWin:"last 48h",clkLocal
 tipModel:"Model/reasoning used for every automatic resume; Inherit keeps the conversation's own settings",
 tipModelGoal:"/goal threads are driven by the desktop app and always use their own settings, so they stay locked",g_usage_limited:"quota-limited",g_budget_limited:"budget-limited",g_active:"active",
 g_paused:"paused",g_blocked:"blocked",g_complete:"complete",
-phWatching:"Watching",phQuota:"Waiting for quota",phCapacity:"Waiting for capacity",phBudget:"Waiting for budget",phRunning:"Running",phDelivered:"Resumed",phStage:"Stage done",phCompleted:"✓ Completed",phPaused:"Paused",phStopped:"Stopped",phBlocked:"Blocked",
+phWatching:"Watching",phQuota:"Waiting for quota",phCapacity:"Waiting for capacity",phBudget:"Waiting for budget",phRunning:"Running",phDelivered:"Resumed",phStage:"Stage done",phCompleted:"✓ Completed",phPaused:"Paused",phStopped:"Stopped",phBlocked:"Blocked",phOff:"Auto-resume off",
 phTipWatching:"Guard is on. Waiting for the next interruption; nothing to resume right now.",
+phTipOff:"Auto-resume is off: this conversation will not continue automatically when the quota resets.",
 phTipQuota:"Parked until the quota window resets; the guard continues automatically.",
 phTipCapacity:"The model is at capacity; the guard retries automatically.",
 phTipBudget:"The goal hit its budget; the guard waits for the budget to recover.",
@@ -994,6 +996,13 @@ return !!(a&&b.contains(a)&&(a.tagName==="INPUT"||a.tagName==="TEXTAREA"))}
    states; the pill is the one place the panel says which one it is */
 function phaseInfo(t){
 var p=t.phase||"";
+if(!t.guard&&p!=="stopped"){
+ /* auto-resume off: a leftover guard phase must not pose as guard state.
+    The old fallback echoed Codex's own goal status ("quota-limited") and
+    read as if the guard were still parked waiting to resume */
+ if(t.goal_status==="complete")return{label:L("phCompleted"),cls:"done",
+  tip:L("phTipDoneOff")};
+ return t.goal_status?{label:L("phOff"),cls:"dim",tip:L("phTipOff")}:null}
 if(!p){
  /* an unguarded goal still deserves the completion flip; it is goal
     state, not guard state */
@@ -1016,6 +1025,14 @@ if(p==="paused")return{label:L("phPaused"),cls:"dim",
  tip:r==="goal"?L("phTipGoalPaused"):L("phTipPaused")};
 if(p==="stopped")return{label:L("phStopped"),cls:"dim",tip:L("phTipStopped")};
 return null}
+function badgesHtml(t){
+var pinfo=phaseInfo(t);
+return (t.is_goal?'<span class="badge goal">GOAL</span>':"")+
+(pinfo?'<span class="badge ph '+pinfo.cls+' tipn" data-tip="'+esc(pinfo.tip)+'">'+
+esc(pinfo.label)+"</span>":
+(t.goal_status?'<span class="badge gstat">'+esc(gstat(t.goal_status))+"</span>":
+(!t.is_goal&&t.run?'<span class="badge '+(t.run==="running"?"run":"gstat")+'">'+
+esc(t.run==="running"?L("stRunning"):L("stWaiting"))+"</span>":"")))}
 function threadById(id){
 var s=window.__s;if(!s||!s.threads)return null;
 for(var i=0;i<s.threads.length;i++)if(s.threads[i].id===id)return s.threads[i];
@@ -1369,13 +1386,7 @@ for(var i=0;i<ts.length;i++){
 var t=ts[i];
 if(hadPin&&!splitDone&&!t.ui_pin){
 rows+='<div class="pinsplit"></div>';splitDone=true}
-var pinfo=phaseInfo(t);
-var badges=(t.is_goal?'<span class="badge goal">GOAL</span>':"")+
-(pinfo?'<span class="badge ph '+pinfo.cls+' tipn" data-tip="'+esc(pinfo.tip)+'">'+
-esc(pinfo.label)+"</span>":
-(t.goal_status?'<span class="badge gstat">'+esc(gstat(t.goal_status))+"</span>":
-(!t.is_goal&&t.run?'<span class="badge '+(t.run==="running"?"run":"gstat")+'">'+
-esc(t.run==="running"?L("stRunning"):L("stWaiting"))+"</span>":"")));
+var badges=badgesHtml(t);
 var gripBtn='<span class="iconbtn grip tipn end" aria-hidden="true" data-tip="'+
 esc(L("dragTip"))+'"><svg viewBox="0 0 10 16"><g fill="currentColor">'+
 '<circle cx="3" cy="3.2" r="1.25"/><circle cx="3" cy="8" r="1.25"/>'+
@@ -1485,7 +1496,11 @@ var s=window.__s;
 if(s&&s.threads){for(var i=0;i<s.threads.length;i++){var t=s.threads[i];
 if(t.id!==id)continue;
 if("guard" in o){t.guard=!!o.guard;
-var c=document.getElementById("tc_"+id);if(c)c.classList.toggle("guard",!!o.guard)}
+if(t.guard){t.phase="watching";t.phase_reason=""}
+else{t.phase="";t.phase_reason="";t.run=null}
+var c=document.getElementById("tc_"+id);
+if(c){c.classList.toggle("guard",!!t.guard);
+var tb=c.querySelector(".tbadges");if(tb)tb.innerHTML=badgesHtml(t)}}
 if("weekly" in o)t.weekly=!!o.weekly;
 if("reset_card" in o)t.reset_card=!!o.reset_card;
 if("model" in o)t.model=o.model;

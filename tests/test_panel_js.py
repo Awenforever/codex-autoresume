@@ -988,3 +988,99 @@ console.log(JSON.stringify(orderedThreads().map(function(t){return t.id})));
         pin = _fn(_panel_js(), "togglePin")
         self.assertIn("moved:[id]", pin)
         self.assertIn("ui_order_at=Date.now()/1000", pin)
+
+
+class PanelGuardOffBadgeTest(unittest.TestCase):
+    """Auto-resume off must not echo Codex's quota status as guard state."""
+
+    @staticmethod
+    def _stub():
+        return r"""
+var I18N={en:{phWatching:"Watching",phQuota:"Waiting for quota",
+ phCapacity:"Waiting for capacity",phBudget:"Waiting for budget",
+ phBlocked:"Blocked",phRunning:"Running",phDelivered:"Resumed",
+ phStage:"Stage done",phCompleted:"Completed",phPaused:"Paused",
+ phStopped:"Stopped",phOff:"Auto-resume off",
+ phTipWatching:"",phTipOff:"auto-resume is off",phTipQuota:"",
+ phTipCapacity:"",phTipBudget:"",phTipBlocked:"",phTipRunning:"",
+ phTipDelivered:"",phTipStage:"",phTipCompleted:"",phTipDoneOff:"done-off",
+ phTipGoalPaused:"",phTipPaused:"",phTipStopped:"",
+ stRunning:"running",stWaiting:"waiting"}};
+function L(k){return I18N.en[k]||k}
+function esc(s){return String(s)}
+function gstat(x){return I18N.en["g_"+x]||x}
+"""
+
+    def test_guard_off_shows_off_instead_of_goal_status(self):
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        js = _panel_js()
+        harness = (self._stub() + _fn(js, "phaseInfo")
+                   + _fn(js, "badgesHtml") + r"""
+var cases={
+ offQuota:badgesHtml({guard:false,phase:"",goal_status:"usage_limited"}),
+ offStalePhase:badgesHtml({guard:false,phase:"waiting",
+  phase_reason:"quota",goal_status:"usage_limited"}),
+ onQuota:badgesHtml({guard:true,phase:"waiting",
+  phase_reason:"quota",goal_status:"usage_limited"}),
+ offComplete:badgesHtml({guard:false,phase:"",goal_status:"complete"}),
+ offStopped:badgesHtml({guard:false,phase:"stopped",goal_status:null}),
+ offPlain:badgesHtml({guard:false,phase:"",goal_status:null,
+  is_goal:false,run:null})
+};
+console.log(JSON.stringify(cases));
+""")
+        got = _run_node(harness)
+        self.assertIn("Auto-resume off", got["offQuota"])
+        self.assertNotIn("usage_limited", got["offQuota"])
+        self.assertNotIn("quota-limited", got["offQuota"])
+        self.assertIn("Auto-resume off", got["offStalePhase"])
+        self.assertNotIn("Waiting for quota", got["offStalePhase"])
+        self.assertIn("Waiting for quota", got["onQuota"])
+        self.assertNotIn("Auto-resume off", got["onQuota"])
+        self.assertIn("Completed", got["offComplete"])
+        self.assertIn("Stopped", got["offStopped"])
+        self.assertEqual(got["offPlain"], "")
+
+    def test_toggle_repaints_the_badge_immediately(self):
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        js = _panel_js()
+        harness = (self._stub() + _fn(js, "phaseInfo")
+                   + _fn(js, "badgesHtml") + _fn(js, "setT") + r"""
+var t={id:"t1",title:"goal",is_goal:true,goal_status:"usage_limited",
+ guard:true,phase:"waiting",phase_reason:"quota",run:null};
+var window={__s:{threads:[t]}};
+function api(){return Promise.resolve({})}
+function toast(){}
+function refresh(){}
+var badges={innerHTML:"seed"};
+var cls={guard:null};
+var card={classList:{toggle:function(c,v){cls[c]=v}},
+ querySelector:function(s){return s===".tbadges"?badges:null}};
+var document={getElementById:function(id){return id==="tc_t1"?card:null}};
+setT("t1",{guard:false});
+setTimeout(function(){
+ var off={phase:t.phase,guard:t.guard,badge:badges.innerHTML,cls:cls.guard};
+ setT("t1",{guard:true});
+ setTimeout(function(){
+  console.log(JSON.stringify({off:off,
+   on:{phase:t.phase,guard:t.guard,badge:badges.innerHTML,cls:cls.guard}}));
+ },10);
+},10);
+""")
+        got = _run_node(harness)
+        self.assertFalse(got["off"]["guard"])
+        self.assertEqual(got["off"]["phase"], "")
+        self.assertIn("Auto-resume off", got["off"]["badge"])
+        self.assertNotIn("Waiting for quota", got["off"]["badge"])
+        self.assertFalse(got["off"]["cls"])
+        self.assertTrue(got["on"]["guard"])
+        self.assertEqual(got["on"]["phase"], "watching")
+        self.assertIn("Watching", got["on"]["badge"])
+
+    def test_badge_builder_is_shared_by_render_and_toggle(self):
+        js = _panel_js()
+        self.assertIn("var badges=badgesHtml(t);", js)
+        self.assertIn("tb.innerHTML=badgesHtml(t)", js)
+        self.assertIn('if(!t.guard&&p!=="stopped")', _fn(js, "phaseInfo"))
