@@ -565,6 +565,7 @@ news:"动态",pauseAll:"全部暂停",resumeAll:"全部继续",
 recent:"近期会话",
 noThread:"暂无近期会话——在 Codex 里打开一个对话，面板会自动刷新",
 guard:"守护",weekly:"跨周",card:"重置卡",noneC:"（无）",creditsExpTip:"所有重置赠送中最早到期的一张（到期即作废）",
+creditArmed:"已就绪：周额度耗尽时会自动消耗一张重置卡",creditNoCard:"没有可用的重置卡",creditNotWaiting:"该会话当前不是在等周额度",creditRedeeming:"正在消耗重置卡…",creditPending:"等待额度快照；满足条件后会自动消耗",creditOff:"已关闭重置卡自动消耗",
 model:"模型",inherit:"继承",rsn:"推理",prompt:"继续指令",resetD:"恢复默认",
 lastUpd:"最近",resumed:"成功恢复",times:" 次",tryPfx:"（尝试 ",trySfx:"）",
 
@@ -609,6 +610,7 @@ news:"News",pauseAll:"Pause all",resumeAll:"Resume all",
 recent:"Recent conversations",
 noThread:"No recent conversations — open one in Codex; the panel refreshes automatically",
 guard:"Auto-resume",weekly:"Weekly",card:"Credits",noneC:"(none)",
+creditArmed:"Armed: spends a reset credit when the weekly quota runs out",creditNoCard:"No reset credits available",creditNotWaiting:"This conversation is not waiting on the weekly quota",creditRedeeming:"Redeeming a reset credit…",creditPending:"Waiting for a quota snapshot; the credit will be spent automatically",creditOff:"Reset-credit auto spend off",
 creditsExpTip:"Expiry of the reset credit that expires first",model:"Model",inherit:"Inherit",rsn:"Reasoning",prompt:"Resume prompt",
 resetD:"Reset",lastUpd:"Last",resumed:"resumed",times:"×",tryPfx:" (",
 trySfx:" tries)",
@@ -1507,7 +1509,10 @@ if("model" in o)t.model=o.model;
 if("effort" in o)t.effort=o.effort;
 if("prompt" in o)t.prompt=o.prompt;
 if("priority" in o)t.priority=parseInt(o.priority,10)||0}}
-toast(L("upd"))
+var cs=(o.reset_card&&r&&r.credit)?r.credit.state:"";
+var cm={armed:"creditArmed",no_credits:"creditNoCard",not_waiting:"creditNotWaiting",redeeming:"creditRedeeming",pending:"creditPending",off:"creditOff"}[cs];
+toast(cm?L(cm):L("upd"));
+if(cs==="redeeming")setTimeout(refresh,1500)
 }).catch(function(){toast(L("errFail"))})}
 function resetPrompt(id){api("/api/threads/"+id,{prompt:""}).then(function(){
 var el=document.getElementById("pp_"+id.slice(0,8));if(el)el.value="";
@@ -1954,11 +1959,20 @@ class ControlApi:
             t.ui_pin = pin
         save_state(st)
         self.daemon._state_mtime = os.path.getmtime(st.state_path)
-        return {"thread": thread_id, "guard": t.manual,
+        resp = {"thread": thread_id, "guard": t.manual,
                 "weekly": t.guard_weekly, "model": t.guard_model,
                 "effort": t.guard_effort, "prompt": t.guard_prompt,
                 "reset_card": t.guard_reset_card, "priority": t.priority,
                 "ui_pin": t.ui_pin}
+        if "reset_card" in payload:
+            # evaluate immediately instead of waiting for the next tick, and
+            # tell the panel whether the switch can act right now
+            if t.guard_reset_card:
+                self.daemon._wake.set()
+                resp["credit"] = self.daemon.credit_status(thread_id)
+            else:
+                resp["credit"] = {"state": "off"}
+        return resp
 
     def reorder(self, payload: dict) -> dict:
         """Persist the panel's visual order and pinned set.

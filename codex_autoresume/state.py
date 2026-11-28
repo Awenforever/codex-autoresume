@@ -176,6 +176,12 @@ class WatcherState:
     # 99% is trailing and must not trigger resumes or the ring
     limit_until_iso: str | None = None
     limit_window: str | None = None     # "primary" | "weekly"
+    # idempotency key of the current weekly-exhaustion redemption attempt,
+    # tied to the weekly window it was generated for. Reused across retries
+    # so a lost RPC response can never burn a second credit; cleared on
+    # success and regenerated when the weekly window changes.
+    reset_card_key: str | None = None
+    reset_card_key_window: int | None = None
 
     # ------------------------------------------------------------------ io
 
@@ -239,6 +245,8 @@ def load_state(state_path: str) -> WatcherState:
             st.weekly_ratio_s1 = raw.get("weekly_ratio_s1")
             st.limit_until_iso = raw.get("limit_until_iso")
             st.limit_window = raw.get("limit_window")
+            st.reset_card_key = raw.get("reset_card_key")
+            st.reset_card_key_window = raw.get("reset_card_key_window")
         except (ValueError, TypeError) as e:
             raise StateError("corrupt state file %s: %s" % (state_path, e)) from e
     return st
@@ -283,6 +291,8 @@ def _save_state_locked(st: WatcherState) -> None:
         "weekly_ratio_s1": st.weekly_ratio_s1,
         "limit_until_iso": st.limit_until_iso,
         "limit_window": st.limit_window,
+        "reset_card_key": st.reset_card_key,
+        "reset_card_key_window": st.reset_card_key_window,
     }
     tmp = st.state_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

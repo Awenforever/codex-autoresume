@@ -95,7 +95,9 @@ Codex Guard does that for you, and it does it the way you would:
   one waits until the running higher-priority work has finished.
 - **Weekly quota guard + reset credits.** Optionally keeps a goal alive
   across the weekly reset, and can spend an official reset credit
-  automatically when the weekly quota runs dry (opt-in per thread).
+  automatically when the weekly quota runs dry (opt-in per conversation;
+  it still works while auto-resume is off, and the panel answers
+  immediately whether it is armed, out of credits, or redeeming).
 - **A control panel worth opening.** Dark & light themes (follows your
   system, remembers your pick), bilingual (CN/EN), dual analog clocks
   (local + Pacific), pressure-colored quota rings, the
@@ -374,7 +376,7 @@ ChatGPT 的额度限制（5 小时窗口 / 周额度）打断 Codex 任务时，
 - **置顶与排序，不常驻任何多余控件。** 悬停卡片标题栏会出现图钉和拖动手柄。置顶的对话升到一条细分隔线之上；把卡片拖过分隔线即可一次完成置顶或取消置顶。手动拖过的卡片 1 小时内保持位置，同级其余卡片仍按最近活跃时间自动排序；新建对话创建时直接排在所在分组第一位。顺序与置顶在守护重启后保留，图标只在悬停时出现。
 - **中断后再开启守护也有效。** 守护启用前就已经因额度中断？下一个心跳会读取会话最新的失败回合（类型、重置时间、原始消息）作为依据，不靠猜。而且只认最新回合：一旦你已自行继续或结束对话，旧额度证据会被丢弃，不会往对话里注入 prompt。
 - **优先级，像 Windows 网络跃迁。** 每个会话可设优先级（0 最高，也是默认）：同优先级同时恢复，低优先级要等高优先级的任务跑完才继续。
-- **周额度守护 + 重置卡。** 可选择让 goal 跨越周重置继续跑；周额度耗尽且账户有官方重置卡时可自动消耗（按会话开启）。
+- **周额度守护 + 重置卡。** 可选择让 goal 跨越周重置继续跑；周额度耗尽且账户有官方重置卡时可自动消耗（按会话开启，关闭 auto-resume 也仍然有效；切换时面板会立即说明是「已就绪 / 没有可用卡 / 正在消耗 / 该会话不在等周额度」）。
 - **值得打开的控制面板。** 深色 / 浅色双主题（跟随系统、记忆选择）、中英双语、双模拟时钟（本机 + 太平洋时间）、压力渐变的额度环、官方重置预告 / 实测到账 / 多源 Tibo 动态日志（重置追踪站 + 两个 X 镜像，每 2 分钟刷新）——挂在 `127.0.0.1:8765`，不消耗额度。
 - **面板里一键自更新。** 守护每天检查一次 GitHub 最新 release；有新版时 logo 右上角出现小红点——点开确认后自行更新并重启（源码检出走快进 `git pull`，pip 安装走 `pip install -U`），面板自动重连。没有红点时点击 logo 会立即重新检查，不必等每日检查。
 - **私有且诚实。** 只读扫描 Codex 本地数据库 + 一次经系统代理的轻量用量轮询；无遥测、无账号、面板仅限本机。所有 ETA 均为实测——测不出来就显示 `--`，绝不编数字。

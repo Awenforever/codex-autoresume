@@ -1084,3 +1084,19 @@ setTimeout(function(){
         self.assertIn("var badges=badgesHtml(t);", js)
         self.assertIn("tb.innerHTML=badgesHtml(t)", js)
         self.assertIn('if(!t.guard&&p!=="stopped")', _fn(js, "phaseInfo"))
+
+
+class PanelCreditFeedbackTest(unittest.TestCase):
+    """The Credits switch must say whether it can act right now."""
+
+    def test_states_are_mapped_and_bilingual(self):
+        from codex_autoresume.control import PANEL_HTML
+        self.assertIn('var cm={armed:"creditArmed",no_credits:"creditNoCard"',
+                      PANEL_HTML)
+        self.assertIn('toast(cm?L(cm):L("upd"))', PANEL_HTML)
+        self.assertIn('if(cs==="redeeming")setTimeout(refresh,1500)',
+                      PANEL_HTML)
+        for key in ("creditArmed", "creditNoCard", "creditNotWaiting",
+                    "creditRedeeming", "creditPending", "creditOff"):
+            self.assertEqual(PANEL_HTML.count(key + ":"), 2,
+                             key + " must exist in both language dicts")

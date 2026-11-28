@@ -155,11 +155,25 @@ detect (read-only sqlite)  ──▶  planner (pure logic)  ──▶  daemon lo
   thread instead of waiting days for a resume that will not happen, and
   `weekly_resume = "per-thread"` + `threads.<id>.weekly_resume = true`
   matches "根据用户需要在周额度用光并且重置到账时自动继续".
+- **The Credits switch is not the guard switch**: eligibility is "switch
+  on + weekly window at 100% + this conversation waits on the weekly
+  window" (`usage_weekly`, `goal_limited`, or a weekly-classified
+  `usage_primary`). `tracked` is deliberately not required, so pausing
+  auto-resume does not silently disarm the spend opt-in. Toggling the
+  switch wakes the daemon immediately and the panel reports the outcome
+  (armed / no credits / not waiting / redeeming).
 
 ## 5. Deliberate non-features
 
-- **No `rateLimitResetCredit/consume`** — redeeming paid/bonus credits is an
-  account-level financial action; the tool only *displays* credits.
+- **No unrequested credit redemption** — spending an official reset credit
+  is an account-level financial action. It happens only for a conversation
+  whose **Credits** switch is on, only while the weekly window is at 100%,
+  and at most once per 30 minutes. The switch stays effective while
+  auto-resume is off (a paused conversation may still ask for the quota to
+  be refilled). Each logical redemption reuses one idempotency key per
+  weekly window, so a lost RPC response cannot burn a second card; the
+  available count is re-read after the call and a non-decreasing count is
+  logged as a warning.
 - **No writes to Codex databases** — the app owns that state; a corrupted
   thread_history is catastrophic vs. a missed resume.
 - **No auto `codex login`** — auth refresh stays with Codex itself.

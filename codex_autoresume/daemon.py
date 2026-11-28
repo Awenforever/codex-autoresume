@@ -1044,24 +1044,83 @@ class Daemon:
         return {"started": True, "from": __version__,
                 "to": info.get("latest")}
 
+    def _weekly_blocked_threads(self) -> list[tuple[str, object]]:
+        """Threads whose Credits switch is on and that wait on the weekly window.
+
+        The switch is the opt-in; ``tracked`` is deliberately NOT required —
+        the user may pause auto-resume and still ask for the credit to be
+        spent. ``goal_limited`` carries no reset time of its own, so it
+        counts whenever the weekly window is the one at 100%.
+        """
+        from .timeparse import classify_window
+        out = []
+        for tid, t in self.state.threads.items():
+            if not t.guard_reset_card:
+                continue
+            if t.last_kind in ("usage_weekly", "goal_limited"):
+                out.append((tid, t))
+                continue
+            if t.last_kind == "usage_primary" and t.last_reset_at:
+                try:
+                    reset = datetime.fromisoformat(t.last_reset_at)
+                except ValueError:
+                    continue
+                if classify_window(reset) == "weekly":
+                    out.append((tid, t))
+        return out
+
+    def _reset_card_idempotency_key(self, snapshot) -> str:
+        """One key per logical redemption attempt (per weekly window).
+
+        Reusing it across retries is what makes a lost RPC response safe:
+        the backend dedupes the retry instead of burning a second credit.
+        """
+        import uuid
+        st = self.state
+        window = snapshot.secondary.resets_at
+        try:
+            window_id = int(window) if window is not None else None
+        except (TypeError, ValueError):
+            window_id = None
+        if st.reset_card_key and st.reset_card_key_window == window_id:
+            return st.reset_card_key
+        st.reset_card_key = str(uuid.uuid4())
+        st.reset_card_key_window = window_id
+        save_state(st)
+        return st.reset_card_key
+
+    def credit_status(self, thread_id: str) -> dict:
+        """Explain what the Credits switch can do right now (panel toast)."""
+        t = self.state.threads.get(thread_id)
+        if t is None or not t.guard_reset_card:
+            return {"state": "off"}
+        snap = self._effective_snapshot(self._snapshot)
+        if snap is None:
+            return {"state": "pending"}
+        if snap.reset_credits_count <= 0:
+            return {"state": "no_credits"}
+        sec = snap.secondary.used_percent
+        if sec is None or sec < 100:
+            return {"state": "armed"}
+        if any(tid == thread_id for tid, _ in self._weekly_blocked_threads()):
+            return {"state": "redeeming"}
+        return {"state": "not_waiting"}
+
     def _maybe_consume_reset_card(self, snapshot) -> None:
         """Auto-redeem a reset credit when the weekly window is exhausted.
 
-        Only fires when (a) some guarded thread opted in via the panel,
-        (b) the secondary window is at 100%, and (c) a credit is actually
-        available. One redemption frees the whole account; a 30-minute
-        cooldown prevents runaway loops.
+        Only fires when (a) a thread opted in via the panel and is waiting
+        on the weekly window (auto-resume may be off), (b) the secondary
+        window is at 100%, and (c) a credit is actually available. One
+        redemption frees the whole account; a 30-minute cooldown prevents
+        runaway loops.
         """
         if snapshot is None or snapshot.reset_credits_count <= 0:
             return
         if snapshot.secondary.used_percent is None \
                 or snapshot.secondary.used_percent < 100:
             return
-        qualifying = [
-            (tid, t) for tid, t in self.state.threads.items()
-            if t.tracked and t.guard_reset_card
-            and t.last_kind == "usage_weekly"
-        ]
+        qualifying = self._weekly_blocked_threads()
         if not qualifying:
             return
         last = None
@@ -1078,14 +1137,28 @@ class Daemon:
                     return
             except ValueError:
                 pass
-        import uuid
         from .ratelimits import consume_reset_credit, RateLimitError
+        before = snapshot.reset_credits_count
+        key = self._reset_card_idempotency_key(snapshot)
         try:
-            result = consume_reset_credit(self.codex_bin,
-                                          str(uuid.uuid4()))
+            result = consume_reset_credit(self.codex_bin, key)
             log.info("reset credit consumed for weekly-exhausted guarded "
                      "threads (%s): %s", [tid[:8] for tid, _ in qualifying],
                      json.dumps(result, ensure_ascii=False)[:200])
+            self.state.reset_card_key = None
+            self.state.reset_card_key_window = None
+            # prove the redemption moved the backend count; a delayed
+            # counter is not fatal but must be visible in the log
+            try:
+                from .ratelimits import fetch_quota_http
+                after = fetch_quota_http(self.codex_home).reset_credits_count
+            except Exception:
+                after = None
+            if after is not None and after >= before:
+                log.warning("reset credit accepted (%s) but the available "
+                            "count did not drop (before=%d after=%d)",
+                            json.dumps(result, ensure_ascii=False)[:120],
+                            before, after)
             # the credit refilled the account: the evidence that parked
             # these threads is obsolete, and the next tick must re-read
             # usage instead of re-using the pre-credit snapshot
