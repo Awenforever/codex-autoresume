@@ -265,3 +265,17 @@ Per-thread prompt overrides remain for users with special tasks.
   the card slides to its new group with the same FLIP, and the reorder POST
   follows. Dropping exactly on the boundary keeps the previous pin state, so
   a near miss cannot flip a card between groups.
+
+## 7. App-held threads (0.4.10)
+
+The desktop app keeps an exclusive writer lock on every conversation it has
+open, and its window may be hidden in the tray. When a goal is parked by a
+quota window that has already reset, the only remaining resume path is the
+app's own Continue button (`thread/goal/set` is refused with an active
+writer). If that button is not on screen the guard cannot act, so the panel
+says **Waiting for app** (`phase=waiting`, `reason=app`) instead of
+"Waiting for quota": quota is available, the app owns the thread. Opening
+the conversation (or clicking Continue) lets the next retry finish the job.
+The busy branch also had a `datetime.timedelta` AttributeError that killed
+the whole tick whenever a guarded thread was running; it now uses the
+imported `timedelta`.

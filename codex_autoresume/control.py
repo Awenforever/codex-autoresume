@@ -577,10 +577,11 @@ postAt:"动态发布时间",exhausted:"已耗尽",newsWin:"近 48 小时",clkLoc
 tipModel:"每次自动恢复时使用的模型/推理强度；选「继承」则沿用对话自身设置",
 tipModelGoal:"/goal 会话由桌面应用驱动，固定沿用对话自身设置，因此锁定为继承",g_usage_limited:"额度受限",g_budget_limited:"预算受限",g_active:"运行中",
 g_paused:"已暂停",g_blocked:"受阻",g_complete:"已完成",
-phWatching:"守护中",phQuota:"等待额度",phCapacity:"等待容量",phBudget:"等待预算",phRunning:"运行中",phDelivered:"已续跑",phStage:"阶段完成",phCompleted:"✓ 已完成",phPaused:"已暂停",phStopped:"已停止",phBlocked:"受阻",phOff:"未守护",
+phWatching:"守护中",phQuota:"等待额度",phApp:"等待应用",phCapacity:"等待容量",phBudget:"等待预算",phRunning:"运行中",phDelivered:"已续跑",phStage:"阶段完成",phCompleted:"✓ 已完成",phPaused:"已暂停",phStopped:"已停止",phBlocked:"受阻",phOff:"未守护",
 phTipWatching:"守护已开启，等待下一次中断；当前没有需要续跑的内容。",
 phTipOff:"守护已关闭：额度重置后不会自动继续这个会话。",
 phTipQuota:"额度窗口已耗尽，重置后会自动继续。",
+phTipApp:"额度已恢复，但 Codex 应用正持有该会话；在应用里打开这个对话（或点继续）后守护会自动接上。",
 phTipCapacity:"模型容量不足，守护会自动重试。",
 phTipBudget:"目标预算已耗尽，守护等待预算恢复。",
 phTipRunning:"正在自动续跑本轮任务。",
@@ -622,10 +623,11 @@ postAt:"post publication time",exhausted:"Exhausted",newsWin:"last 48h",clkLocal
 tipModel:"Model/reasoning used for every automatic resume; Inherit keeps the conversation's own settings",
 tipModelGoal:"/goal threads are driven by the desktop app and always use their own settings, so they stay locked",g_usage_limited:"quota-limited",g_budget_limited:"budget-limited",g_active:"active",
 g_paused:"paused",g_blocked:"blocked",g_complete:"complete",
-phWatching:"Watching",phQuota:"Waiting for quota",phCapacity:"Waiting for capacity",phBudget:"Waiting for budget",phRunning:"Running",phDelivered:"Resumed",phStage:"Stage done",phCompleted:"✓ Completed",phPaused:"Paused",phStopped:"Stopped",phBlocked:"Blocked",phOff:"Auto-resume off",
+phWatching:"Watching",phQuota:"Waiting for quota",phApp:"Waiting for app",phCapacity:"Waiting for capacity",phBudget:"Waiting for budget",phRunning:"Running",phDelivered:"Resumed",phStage:"Stage done",phCompleted:"✓ Completed",phPaused:"Paused",phStopped:"Stopped",phBlocked:"Blocked",phOff:"Auto-resume off",
 phTipWatching:"Guard is on. Waiting for the next interruption; nothing to resume right now.",
 phTipOff:"Auto-resume is off: this conversation will not continue automatically when the quota resets.",
 phTipQuota:"Parked until the quota window resets; the guard continues automatically.",
+phTipApp:"Quota is back, but the Codex app holds this thread; open that conversation in the app (or click Continue) and the guard picks it up.",
 phTipCapacity:"The model is at capacity; the guard retries automatically.",
 phTipBudget:"The goal hit its budget; the guard waits for the budget to recover.",
 phTipRunning:"An automatic resume is running right now.",
@@ -1014,6 +1016,7 @@ if(!p){
 var r=t.phase_reason||"";
 if(p==="watching")return{label:L("phWatching"),cls:"dim",tip:L("phTipWatching")};
 if(p==="waiting"){
+ if(r==="app")return{label:L("phApp"),cls:"warn",tip:L("phTipApp")};
  if(r==="capacity")return{label:L("phCapacity"),cls:"warn",tip:L("phTipCapacity")};
  if(r==="budget")return{label:L("phBudget"),cls:"warn",tip:L("phTipBudget")};
  if(r==="blocked")return{label:L("phBlocked"),cls:"warn",tip:L("phTipBlocked")};

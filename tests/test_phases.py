@@ -562,3 +562,48 @@ class TestPinAndReorder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAppHoldPhase(unittest.TestCase):
+    """A goal the app owns must not be labelled 'waiting for quota'."""
+
+    def _d(self):
+        home = tempfile.mkdtemp(prefix="cxr-app-")
+        return _daemon(home)
+
+    def test_writer_busy_with_headroom_is_app_wait(self):
+        from codex_autoresume.ratelimits import QuotaSnapshot, Window
+        d = self._d()
+        d._snapshot = QuotaSnapshot(primary=Window(used_percent=10),
+                                    secondary=Window(used_percent=16))
+        t = d.state.thread("t-app")
+        t.tracked = True
+        t.manual = True
+        t.is_goal = True
+        t.last_kind = "usage_primary"
+        t.last_outcome = "writer_busy"
+        self.assertEqual(d._phase_of("t-app", t, "usage_limited", None, set()),
+                         ("waiting", "app"))
+
+    def test_writer_busy_without_headroom_stays_quota(self):
+        from codex_autoresume.ratelimits import QuotaSnapshot, Window
+        d = self._d()
+        d._snapshot = QuotaSnapshot(primary=Window(used_percent=100),
+                                    secondary=Window(used_percent=16))
+        t = d.state.thread("t-app2")
+        t.tracked = True
+        t.manual = True
+        t.is_goal = True
+        t.last_kind = "usage_primary"
+        t.last_outcome = "writer_busy"
+        self.assertEqual(d._phase_of("t-app2", t, "usage_limited", None, set()),
+                         ("waiting", "quota"))
+
+
+class TestBusyTickSource(unittest.TestCase):
+    """The busy branch used to raise AttributeError and kill the whole tick."""
+
+    def test_no_datetime_timedelta(self):
+        import codex_autoresume.daemon as dm
+        src = open(dm.__file__, encoding="utf-8").read()
+        self.assertNotIn("datetime.timedelta", src)

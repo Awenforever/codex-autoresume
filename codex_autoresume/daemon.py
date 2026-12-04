@@ -427,7 +427,7 @@ class Daemon:
                 continue
             if thread_id in busy:
                 log.debug("%s busy (turn in progress); waiting", thread_id[:8])
-                t.next_wake_iso = (now + datetime.timedelta(
+                t.next_wake_iso = (now + timedelta(
                     seconds=self.cfg["general"]["poll_interval_sec"])).isoformat()
                 continue
             event = self._synthetic_event(thread_id, t, snapshot)
@@ -687,6 +687,12 @@ class Daemon:
             return "running", ("goal" if (goal_status is not None or t.is_goal)
                                else "")
         if goal_status in ("usage_limited", "budget_limited", "blocked"):
+            if (t.last_outcome == "writer_busy"
+                    and goal_status != "budget_limited"
+                    and self._quota_has_headroom()):
+                # the app owns the thread and the only remaining path is
+                # its own Continue button; quota is NOT the blocker
+                return "waiting", "app"
             if goal_status == "budget_limited":
                 return "waiting", "budget"
             if goal_status == "blocked":
@@ -705,6 +711,16 @@ class Daemon:
                 and lt.status == "completed"):
             return "delivered", ""
         return "watching", ""
+
+    def _quota_has_headroom(self) -> bool:
+        """Both windows have room right now (evidence applied, not raw)."""
+        snap = self._effective_snapshot(self._snapshot)
+        if snap is None:
+            return False
+        for w in (snap.primary, snap.secondary):
+            if w.used_percent is not None and w.used_percent >= 100:
+                return False
+        return True
 
     def _refresh_phases(self, latest, goal_statuses, busy, now) -> None:
         for thread_id, t in list(self.state.threads.items()):

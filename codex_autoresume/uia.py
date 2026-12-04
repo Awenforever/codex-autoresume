@@ -105,6 +105,9 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $target)
 $clicked = $false
 $detail = ""
+if ($found.Count -eq 0) {
+    $detail = "no matching Continue button (app window hidden or label changed)"
+}
 foreach ($e in $found) {
     if (__REQUIRE_VISIBLE__ -and $e.Current.IsOffscreen) { continue }
     try {

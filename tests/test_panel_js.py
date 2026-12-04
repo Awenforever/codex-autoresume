@@ -1100,3 +1100,13 @@ class PanelCreditFeedbackTest(unittest.TestCase):
                     "creditRedeeming", "creditPending", "creditOff"):
             self.assertEqual(PANEL_HTML.count(key + ":"), 2,
                              key + " must exist in both language dicts")
+
+
+class PanelAppHoldBadgeTest(unittest.TestCase):
+    """Waiting-for-app is its own badge, not 'waiting for quota'."""
+
+    def test_app_reason_is_mapped_and_bilingual(self):
+        from codex_autoresume.control import PANEL_HTML
+        self.assertIn('if(r==="app")return{label:L("phApp")', PANEL_HTML)
+        self.assertEqual(PANEL_HTML.count("phApp:"), 2)
+        self.assertEqual(PANEL_HTML.count("phTipApp:"), 2)
