@@ -154,6 +154,7 @@ class Daemon:
             self._seed_event_log()
             self._sync_external_edits(force=True)
             self._repair_spawn_failure_budget()
+            self._repair_resume_budget()
             control = None
             if self.cfg["control_api"]["enabled"]:
                 from .control import ControlApi
@@ -270,6 +271,45 @@ class Daemon:
                          attr, tid[:8])
         if repaired:
             save_state(self.state)
+
+    def _refund_resume_budget(self, t) -> None:
+        """An attempt blocked by the app is not a resume: refund its charge."""
+        if t.resume_count_today > 0:
+            t.resume_count_today -= 1
+        if t.total_resumes > 0:
+            t.total_resumes -= 1
+        st = self.state
+        if (st.global_resume_day == _today()
+                and st.global_resume_count_today > 0):
+            st.global_resume_count_today -= 1
+
+    def _repair_resume_budget(self) -> None:
+        """Refund budgets burned by app-held attempts before 0.4.12.
+
+        Older builds charged every writer-busy/UIA attempt to the daily
+        resume budget; once the per-thread cap was hit the conversation
+        stayed parked until the next day. Only the pathological case is
+        repaired: cap reached AND the last outcome is writer_busy.
+        """
+        st = self.state
+        today = _today()
+        repaired = False
+        for tid, t in st.threads.items():
+            if t.resume_count_day != today or t.last_outcome != "writer_busy":
+                continue
+            cap = self._thread_cap(tid)
+            if t.resume_count_today >= cap and t.resume_count_today > 0:
+                n = t.resume_count_today
+                t.resume_count_today = 0
+                if st.global_resume_day == today:
+                    st.global_resume_count_today = max(
+                        0, st.global_resume_count_today - n)
+                t.next_wake_iso = None
+                repaired = True
+                log.info("%s: refunded %d resume attempts burned while the "
+                         "app held the thread", tid[:8], n)
+        if repaired:
+            save_state(st)
 
     # ------------------------------------------------------------- one tick
 
@@ -1971,6 +2011,7 @@ class Daemon:
                 t.last_outcome = "writer_busy"
                 t.next_wake_iso = (_now() + timedelta(
                     seconds=RETRY_BACKOFF_CAP_SEC)).isoformat()
+                self._refund_resume_budget(t)
                 log.info("continue %s has an active writer (app owns it); "
                          "recheck in 3 min", thread_id[:8])
                 save_state(self.state)
@@ -2035,7 +2076,12 @@ class Daemon:
                 return False
             from .uia import click_continue
             self._capture_resume_floor(thread_id, t)
-            res = click_continue(["Continue", "继续", "Resume", "恢复"])
+            try:
+                res = click_continue(["Continue", "继续", "Resume", "恢复"])
+            except subprocess.TimeoutExpired:
+                log.warning("uia Continue (turn) timed out (app not "
+                            "responding); will retry")
+                return False
             if not res.get("clicked"):
                 log.info("uia Continue (turn) not clickable: %s",
                          res.get("detail"))
@@ -2280,6 +2326,7 @@ class Daemon:
             bo[thread_id] = wait
             t.last_outcome = "writer_busy"
             t.next_wake_iso = (_now() + timedelta(seconds=wait)).isoformat()
+            self._refund_resume_budget(t)
             log.info("goal %s has an active writer (app owns it); "
                      "standing down, rechecking in %d min", thread_id[:8],
                      wait // 60)
@@ -2331,7 +2378,12 @@ class Daemon:
                 return False
             from .uia import click_continue
             self._capture_resume_floor(thread_id, t)
-            res = click_continue()
+            try:
+                res = click_continue()
+            except subprocess.TimeoutExpired:
+                log.warning("uia goal Continue timed out (app not "
+                            "responding); will retry")
+                return False
             if not res.get("clicked"):
                 log.info("uia Continue not clickable: %s", res.get("detail"))
                 return False
