@@ -238,7 +238,7 @@ border:1px solid transparent;background-clip:padding-box}
 background-clip:padding-box}
 .newsbox .nl{white-space:normal;overflow-wrap:anywhere}
 .nlsw{display:inline-flex;gap:2px;background:var(--card2);
-border:1px solid var(--line);border-radius:8px;padding:2px;margin-left:6px}
+border:1px solid var(--line);border-radius:8px;padding:2px}
 .nlsw button{border:0;background:transparent;color:var(--dim);font-size:11px;
 padding:1px 8px;border-radius:6px;cursor:pointer;font-family:inherit}
 .nlsw button.on{background:var(--glass-btn);color:var(--fg)}
@@ -852,8 +852,8 @@ function renderNews(s){
  var evs=(s.event_log||[]).slice();
  if(!es.length&&!evs.length){host.innerHTML="";newsSig="";newsHold=0;return}
  if(!document.getElementById("newsbox")){
- host.innerHTML='<div class="kv"><span id="newsKv"></span>'+
- '<span class="nlsw"><button id="nlNews" onclick="setNewsView(\'news\')"></button>'+
+ host.innerHTML='<div class="kv"><span class="nlsw">'+
+ '<button id="nlNews" onclick="setNewsView(\'news\')"></button>'+
  '<button id="nlLog" onclick="setNewsView(\'log\')"></button></span>'+
  '<span id="newsWin" style="font-size:11px"></span></div>'+
  '<div class="newsbox" id="newsbox" onscroll="newsScroll(this)"'+
@@ -864,7 +864,6 @@ function renderNews(s){
  var bN=document.getElementById("nlNews"),bL=document.getElementById("nlLog");
  if(bN){bN.textContent=L("news");bN.className=logv?"":"on"}
  if(bL){bL.textContent=L("logs");bL.className=logv?"on":""}
- document.getElementById("newsKv").textContent=L(logv?"logs":"news");
  document.getElementById("newsWin").textContent=L(logv?"logWin":"newsWin");
  var rows="";
  if(logv){

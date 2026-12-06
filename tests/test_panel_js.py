@@ -1156,8 +1156,8 @@ function El(id){var self=this;self.id=id;self.clientHeight=100;self._sh=100;
 nodes.hinfo=new El("hinfo");
 var document={getElementById:function(id){return nodes[id]||null}};
 var L=function(k){return({news:"News",logs:"Log",logWin:"last 7 days",
- logEmpty:"No log entries yet",newsEmpty:"No news in the 48h",
- postAt:"post time"})[k]||k};
+ newsWin:"last 48h",logEmpty:"No log entries yet",
+ newsEmpty:"No news in the 48h",postAt:"post time"})[k]||k};
 function esc(s){return String(s)}
 function hlNews(s){return s}
 function stripTco(s){return s}
@@ -1166,20 +1166,25 @@ var ev={at:"2026-12-05T21:00:00+08:00",kind:"credit_consumed",
  zh:"已消耗 1 张",en:"Spent one reset credit"};
 renderNews({news_log:[],event_log:[ev]});
 var logHtml=nodes.newsbox.innerHTML;
-var logLabel=nodes.newsKv.textContent;
+var logWin=nodes.newsWin.textContent;
+var logOn=nodes.nlLog.className,logOff=nodes.nlNews.className;
 newsView="news";
 renderNews({news_log:[{at:"2026-12-05T00:00:00Z",text:"hello"}],
  event_log:[ev]});
 var newsHtml=nodes.newsbox.innerHTML;
-var newsLabel=nodes.newsKv.textContent;
-console.log(JSON.stringify({logHtml:logHtml,logLabel:logLabel,
- newsHtml:newsHtml,newsLabel:newsLabel}));
+var newsWin=nodes.newsWin.textContent;
+var newsOn=nodes.nlNews.className;
+console.log(JSON.stringify({logHtml:logHtml,logWin:logWin,logOn:logOn,
+ logOff:logOff,newsHtml:newsHtml,newsWin:newsWin,newsOn:newsOn}));
 """)
         got = _run_node(harness)
         self.assertIn("Spent one reset credit", got["logHtml"])
         self.assertIn('class="nl ev"', got["logHtml"])
         self.assertIn("et acc", got["logHtml"])
-        self.assertEqual(got["logLabel"], "Log")
+        self.assertEqual(got["logWin"], "last 7 days")
+        self.assertEqual(got["logOn"], "on")
+        self.assertEqual(got["logOff"], "")
         self.assertIn("hello", got["newsHtml"])
         self.assertNotIn("Spent one", got["newsHtml"])
-        self.assertEqual(got["newsLabel"], "News")
+        self.assertEqual(got["newsWin"], "last 48h")
+        self.assertEqual(got["newsOn"], "on")
