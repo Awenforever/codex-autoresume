@@ -151,6 +151,7 @@ class Daemon:
                  __version__, self.codex_bin, self.codex_home)
         try:
             self.state = load_state(self.state_path)
+            self._seed_event_log()
             self._sync_external_edits(force=True)
             self._repair_spawn_failure_budget()
             control = None
@@ -882,6 +883,65 @@ class Daemon:
                     self._models = []
         return self._models or []
 
+    def _log_event(self, kind: str, zh: str, en: str,
+                   thread_id: str | None = None) -> None:
+        """Append one guard event to the 7-day panel log (zh/en text)."""
+        st = self.state
+        now = _now()
+        st.event_log.append({
+            "at": now.isoformat(timespec="seconds"),
+            "kind": kind, "zh": zh, "en": en,
+            "thread": thread_id[:8] if thread_id else ""})
+        cutoff = now - timedelta(days=7)
+        kept = []
+        for e in st.event_log:
+            try:
+                if datetime.fromisoformat(e.get("at", "")) >= cutoff:
+                    kept.append(e)
+            except ValueError:
+                continue
+        st.event_log = kept[-400:]
+        save_state(st)
+
+    def _seed_event_log(self) -> None:
+        """One-time backfill so the Log view is useful right after upgrade."""
+        st = self.state
+        if st.event_log:
+            return
+        rows = []
+        for c in st.credit_events or []:
+            at = c.get("landed_at") or ""
+            exp = c.get("expires_at")
+            exp_txt = (datetime.fromtimestamp(exp).strftime("%Y-%m-%d %H:%M")
+                       if exp else "—")
+            rows.append({"at": at, "kind": "credit_granted",
+                         "zh": "重置卡到账（回溯），到期 %s" % exp_txt,
+                         "en": "Reset credit granted (backfill), expires %s"
+                         % exp_txt, "thread": ""})
+        for r in st.reset_events or []:
+            at = r.get("at") or ""
+            if r.get("kind") == "weekly":
+                rows.append({"at": at, "kind": "reset_weekly",
+                             "zh": "周窗口已重置（回溯）",
+                             "en": "Weekly window reset (backfill)",
+                             "thread": ""})
+            else:
+                rows.append({"at": at, "kind": "reset_primary",
+                             "zh": "5h 窗口已重置（回溯）",
+                             "en": "5h window reset (backfill)",
+                             "thread": ""})
+        if st.secondary_exhausted_at:
+            rows.append({"at": st.secondary_exhausted_at,
+                         "kind": "exhausted_weekly",
+                         "zh": "周额度耗尽（回溯）",
+                         "en": "Weekly quota exhausted (backfill)",
+                         "thread": ""})
+        if not rows:
+            return
+        rows.sort(key=lambda e: e.get("at") or "")
+        st.event_log = rows[-400:]
+        save_state(st)
+
     def _watch_reset_credits(self) -> None:
         """Monitor officially granted reset credits and announce new ones.
 
@@ -907,6 +967,15 @@ class Daemon:
                         "landed_at": landed})
                     self.state.credit_events = self.state.credit_events[-20:]
                     save_state(self.state)
+                    exp = (datetime.fromtimestamp(c.expires_at)
+                           .strftime("%Y-%m-%d %H:%M")
+                           if c.expires_at else "—")
+                    self._log_event(
+                        "credit_granted",
+                        "重置卡到账，到期 %s（共 %d 张可用）" % (
+                            exp, snap.reset_credits_count),
+                        "Reset credit granted, expires %s (%d available)"
+                        % (exp, snap.reset_credits_count))
                     self._notify("account", "reset_credit_granted",
                                  "%s landed=%s expires=%s" % (
                                      c.title or c.id, landed, c.expires_at))
@@ -1175,6 +1244,14 @@ class Daemon:
                             "count did not drop (before=%d after=%d)",
                             json.dumps(result, ensure_ascii=False)[:120],
                             before, after)
+            tids = ", ".join(tid[:8] for tid, _ in qualifying)
+            left = after if after is not None else max(0, before - 1)
+            self._log_event(
+                "credit_consumed",
+                "已消耗 1 张重置卡（周额度耗尽；线程 %s）；剩余 %d 张"
+                % (tids, left),
+                "Spent one reset credit (weekly exhausted; threads %s); %d left"
+                % (tids, left))
             # the credit refilled the account: the evidence that parked
             # these threads is obsolete, and the next tick must re-read
             # usage instead of re-using the pre-credit snapshot
@@ -1190,6 +1267,10 @@ class Daemon:
             save_state(self.state)
         except (RateLimitError, OSError) as e:
             log.warning("reset credit consumption failed: %s", e)
+            self._log_event("credit_failed",
+                            "重置卡消耗失败：%s" % str(e)[:160],
+                            "Reset credit redemption failed: %s"
+                            % str(e)[:160])
 
     def _quota_snapshot(self, force: bool = False) -> QuotaSnapshot | None:
         """Quota snapshot with NO app-server spawns in the normal path.
@@ -1607,6 +1688,10 @@ class Daemon:
                 events.append({"kind": "weekly", "at": now_iso})
             if cur_p is not None:
                 st.prev_primary_pct = cur_p
+                if (prev_p is not None and prev_p < 100 and cur_p >= 100):
+                    self._log_event("exhausted_primary",
+                                    "5h 额度耗尽（100%）",
+                                    "5h window exhausted (100%)")
             if cur_s is not None:
                 st.prev_secondary_pct = cur_s
                 if cur_s >= 100:
@@ -1617,6 +1702,9 @@ class Daemon:
                             and not st.secondary_exhausted_at):
                         st.secondary_exhausted_at = now_iso
                         exhausted_changed = True
+                        self._log_event("exhausted_weekly",
+                                        "周额度耗尽（100%）",
+                                        "Weekly quota exhausted (100%)")
                 elif st.secondary_exhausted_at:
                     st.secondary_exhausted_at = None
                     exhausted_changed = True
@@ -1627,6 +1715,12 @@ class Daemon:
                 for ev in events:
                     log.info("reset observed: %s window rolled over at %s",
                              ev["kind"], ev["at"])
+                    if ev["kind"] == "weekly":
+                        self._log_event("reset_weekly", "周窗口已重置",
+                                        "Weekly window reset")
+                    else:
+                        self._log_event("reset_primary", "5h 窗口已重置",
+                                        "5h window reset")
                     # the window really rolled: its interruption evidence is
                     # spent, snapshots are authoritative again
                     self._clear_limit(ev["kind"])

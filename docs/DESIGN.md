@@ -279,3 +279,15 @@ the conversation (or clicking Continue) lets the next retry finish the job.
 The busy branch also had a `datetime.timedelta` AttributeError that killed
 the whole tick whenever a guarded thread was running; it now uses the
 imported `timedelta`.
+
+## 8. Guard event log (0.4.11)
+
+The news box gains a **News / Log** switch. News keeps its 48-hour window;
+the Log view is a 7-day, 400-entry ring of guard events: 5h/weekly window
+exhaustion (first observation of 100%), observed window resets, reset
+credits granted/spent/failed. Entries are stored in `state.json`
+(`event_log`) with bilingual `zh`/`en` text so the bilingual panel picks a
+string without duplicating templates in JS; the panel renders local
+`MM-DD HH:MM` timestamps and colour-codes kinds (credit/reset = accent,
+exhaustion = warn, failure = danger). Retention is enforced on append, so a
+long-idle daemon cannot grow the file without bound.

@@ -147,6 +147,10 @@ class WatcherState:
     # announcement log: appended whenever the tracker text CHANGES
     # ({at, text, kind}); one row per distinct announcement, per day many
     news_log: list[dict[str, Any]] = field(default_factory=list)
+    # guard event log (7-day window): quota exhaustion/reset, reset credits,
+    # resumes. Each entry carries zh/en text so the bilingual panel can pick
+    # one without duplicating templates in JS.
+    event_log: list[dict[str, Any]] = field(default_factory=list)
     # last observed quota percentages, persisted so a daemon restart cannot
     # blind the rollover detector to a reset that happened across it
     prev_primary_pct: int | None = None
@@ -230,6 +234,7 @@ def load_state(state_path: str) -> WatcherState:
             st.credit_events = list(raw.get("credit_events", []))[-20:]
             st.reset_events = list(raw.get("reset_events", []))[-20:]
             st.news_log = list(raw.get("news_log", []))[-200:]
+            st.event_log = list(raw.get("event_log", []))[-400:]
             st.prev_primary_pct = raw.get("prev_primary_pct")
             st.prev_secondary_pct = raw.get("prev_secondary_pct")
             st.secondary_exhausted_at = raw.get("secondary_exhausted_at")
@@ -277,6 +282,7 @@ def _save_state_locked(st: WatcherState) -> None:
         "credit_events": st.credit_events,
         "reset_events": st.reset_events,
         "news_log": st.news_log,
+        "event_log": st.event_log,
         "prev_primary_pct": st.prev_primary_pct,
         "prev_secondary_pct": st.prev_secondary_pct,
         "secondary_exhausted_at": st.secondary_exhausted_at,

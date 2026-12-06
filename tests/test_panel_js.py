@@ -1110,3 +1110,76 @@ class PanelAppHoldBadgeTest(unittest.TestCase):
         self.assertIn('if(r==="app")return{label:L("phApp")', PANEL_HTML)
         self.assertEqual(PANEL_HTML.count("phApp:"), 2)
         self.assertEqual(PANEL_HTML.count("phTipApp:"), 2)
+
+
+class PanelEventLogTest(unittest.TestCase):
+    """News box gains a 7-day guard log view; news itself stays 48h."""
+
+    def test_toggle_and_log_view(self):
+        from codex_autoresume.control import PANEL_HTML
+        self.assertIn('id="nlLog"', PANEL_HTML)
+        self.assertIn("setNewsView", PANEL_HTML)
+        self.assertIn("event_log", PANEL_HTML)
+        for key in ("logs:", "logWin:", "logEmpty:", "newsEmpty:"):
+            self.assertEqual(PANEL_HTML.count(key), 2, key + " in both dicts")
+
+
+class PanelEventLogRenderTest(unittest.TestCase):
+    """The Log view renders guard events; News stays its own view."""
+
+    def test_log_and_news_views_render(self):
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        js = _panel_js()
+        harness = ("var newsHold=0,newsUserAt=0,newsSig=\"\",NEWS_HOLD_MS=60000;\n"
+                   "var newsView=\"log\",LNG=\"en\";\n"
+                   + _fn(js, "newsAtBottom") + "\n"
+                   + _fn(js, "newsInput") + "\n"
+                   + _fn(js, "newsScroll") + "\n"
+                   + _fn(js, "hinfoParts") + "\n"
+                   + _fn(js, "evCls") + "\n"
+                   + _fn(js, "fmtLogAt") + "\n"
+                   + _fn(js, "renderNews") + r"""
+var nodes={};
+function El(id){var self=this;self.id=id;self.clientHeight=100;self._sh=100;
+ self._st=0;self._html="";self.textContent="";self.className="";
+ Object.defineProperty(self,"scrollHeight",{get:function(){return self._sh}});
+ Object.defineProperty(self,"scrollTop",{get:function(){return self._st},
+  set:function(v){self._st=v}});
+ Object.defineProperty(self,"innerHTML",{get:function(){return self._html},
+  set:function(v){self._html=v;
+   if(id==="hinfo"){nodes.hrows=new El("hrows");nodes.newsHost=new El("newsHost")}
+   else if(id==="newsHost"&&v.indexOf('id="newsbox"')>=0){
+    nodes.newsbox=new El("newsbox");nodes.newsKv=new El("newsKv");
+    nodes.newsWin=new El("newsWin");nodes.nlNews=new El("nlNews");
+    nodes.nlLog=new El("nlLog")}}})}
+nodes.hinfo=new El("hinfo");
+var document={getElementById:function(id){return nodes[id]||null}};
+var L=function(k){return({news:"News",logs:"Log",logWin:"last 7 days",
+ logEmpty:"No log entries yet",newsEmpty:"No news in the 48h",
+ postAt:"post time"})[k]||k};
+function esc(s){return String(s)}
+function hlNews(s){return s}
+function stripTco(s){return s}
+function fmtPostAt(){return "PT"}
+var ev={at:"2026-12-05T21:00:00+08:00",kind:"credit_consumed",
+ zh:"已消耗 1 张",en:"Spent one reset credit"};
+renderNews({news_log:[],event_log:[ev]});
+var logHtml=nodes.newsbox.innerHTML;
+var logLabel=nodes.newsKv.textContent;
+newsView="news";
+renderNews({news_log:[{at:"2026-12-05T00:00:00Z",text:"hello"}],
+ event_log:[ev]});
+var newsHtml=nodes.newsbox.innerHTML;
+var newsLabel=nodes.newsKv.textContent;
+console.log(JSON.stringify({logHtml:logHtml,logLabel:logLabel,
+ newsHtml:newsHtml,newsLabel:newsLabel}));
+""")
+        got = _run_node(harness)
+        self.assertIn("Spent one reset credit", got["logHtml"])
+        self.assertIn('class="nl ev"', got["logHtml"])
+        self.assertIn("et acc", got["logHtml"])
+        self.assertEqual(got["logLabel"], "Log")
+        self.assertIn("hello", got["newsHtml"])
+        self.assertNotIn("Spent one", got["newsHtml"])
+        self.assertEqual(got["newsLabel"], "News")

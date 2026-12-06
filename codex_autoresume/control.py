@@ -237,6 +237,19 @@ border:1px solid transparent;background-clip:padding-box}
 .newsbox::-webkit-scrollbar-thumb:hover{background:var(--hovbd);
 background-clip:padding-box}
 .newsbox .nl{white-space:normal;overflow-wrap:anywhere}
+.nlsw{display:inline-flex;gap:2px;background:var(--card2);
+border:1px solid var(--line);border-radius:8px;padding:2px;margin-left:6px}
+.nlsw button{border:0;background:transparent;color:var(--dim);font-size:11px;
+padding:1px 8px;border-radius:6px;cursor:pointer;font-family:inherit}
+.nlsw button.on{background:var(--glass-btn);color:var(--fg)}
+.newsbox .nl.ev{display:flex;gap:8px;align-items:baseline;font-size:12px}
+.newsbox .nl.ev .d{color:var(--dim);font-weight:600;font-size:11px;
+background:none;border:0;padding:0;margin:0}
+.newsbox .nl.ev .et{min-width:0;overflow-wrap:anywhere}
+.newsbox .et.acc{color:var(--accent)}
+.newsbox .et.warn{color:var(--warn)}
+.newsbox .et.danger{color:var(--danger)}
+.newsbox .et.dim{color:var(--dim)}
 .clockwrap{display:flex;flex-direction:column;align-items:center;gap:4px;width:92px}
 .cface{width:92px;height:92px;display:block}
 .cfacebg{fill:var(--card2);stroke:var(--line);stroke-width:1.2}
@@ -561,7 +574,7 @@ zh:{title:"Codex 守护",sub:"额度重置后自动继续任务 · 仅本机",la
 w5:"5 小时窗口",wk:"周窗口",reset:"重置",status:"使用状态",limited:"额度受限",
 avail:"✓ 可正常使用",unknown:"状态未知",eta5:"5h 额度预估耗尽",etaw:"周额度预估耗尽",weeklyfirst:"周额度先重置",
 credits:"重置赠送",forecast:"预告",landed:"到账",
-news:"动态",pauseAll:"全部暂停",resumeAll:"全部继续",
+news:"动态",logs:"日志",logWin:"近 7 天",logEmpty:"暂无日志",newsEmpty:"暂无动态（近 48 小时）",pauseAll:"全部暂停",resumeAll:"全部继续",
 recent:"近期会话",
 noThread:"暂无近期会话——在 Codex 里打开一个对话，面板会自动刷新",
 guard:"守护",weekly:"跨周",card:"重置卡",noneC:"（无）",creditsExpTip:"所有重置赠送中最早到期的一张（到期即作废）",
@@ -607,7 +620,7 @@ langTip:"Language: English (click to switch)",loading:"Loading…",theme:"Theme"
 status:"Usage",limited:"Limited",avail:"✓ Available",unknown:"Unknown",
 eta5:"5h quota ETA",etaw:"Weekly quota ETA",weeklyfirst:"Weekly resets first",
 credits:"Reset credits",forecast:"Forecast",landed:"Landed",
-news:"News",pauseAll:"Pause all",resumeAll:"Resume all",
+news:"News",logs:"Log",logWin:"last 7 days",logEmpty:"No log entries yet",newsEmpty:"No news in the last 48h",pauseAll:"Pause all",resumeAll:"Resume all",
 recent:"Recent conversations",
 noThread:"No recent conversations — open one in Codex; the panel refreshes automatically",
 guard:"Auto-resume",weekly:"Weekly",card:"Credits",noneC:"(none)",
@@ -818,27 +831,57 @@ h.innerHTML='<div class="hrows" id="hrows"></div>'+
 rows=document.getElementById("hrows");
 host=document.getElementById("newsHost")}
 return {rows:rows,host:host}}
+var newsView="news";try{newsView=localStorage.getItem("cgnl")||"news"}catch(e){}
+function setNewsView(v){newsView=v;try{localStorage.setItem("cgnl",v)}catch(e){}
+ newsHold=0;newsSig="";renderNews(window.__s||{})}
+function fmtLogAt(iso){try{var d=new Date(iso);
+ var p=function(n){return(n<10?"0":"")+n};
+ return (d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes())}
+ catch(e){return String(iso||"")}}
+function evCls(k){k=String(k||"");
+ if(k.indexOf("credit_failed")===0)return "danger";
+ if(k.indexOf("credit")===0)return "acc";
+ if(k.indexOf("exhausted")===0)return "warn";
+ if(k.indexOf("reset")===0)return "acc";
+ return "dim"}
 function renderNews(s){
  var host=hinfoParts().host;
  var ann=s.announcement||null;
  var es=(s.news_log&&s.news_log.length)?s.news_log:
  (ann&&ann.status?[{at:"",text:ann.status,kind:ann.status_kind}]:[]);
- if(!es.length){host.innerHTML="";newsSig="";newsHold=0;return}
+ var evs=(s.event_log||[]).slice();
+ if(!es.length&&!evs.length){host.innerHTML="";newsSig="";newsHold=0;return}
  if(!document.getElementById("newsbox")){
  host.innerHTML='<div class="kv"><span id="newsKv"></span>'+
+ '<span class="nlsw"><button id="nlNews" onclick="setNewsView(\'news\')"></button>'+
+ '<button id="nlLog" onclick="setNewsView(\'log\')"></button></span>'+
  '<span id="newsWin" style="font-size:11px"></span></div>'+
  '<div class="newsbox" id="newsbox" onscroll="newsScroll(this)"'+
  ' onwheel="newsInput()" ontouchmove="newsInput()"'+
  ' onpointerdown="newsInput()"></div>';
  newsSig=""}
- document.getElementById("newsKv").textContent=L("news");
- document.getElementById("newsWin").textContent=L("newsWin");
+ var logv=(typeof newsView!=="undefined")&&newsView==="log";
+ var bN=document.getElementById("nlNews"),bL=document.getElementById("nlLog");
+ if(bN){bN.textContent=L("news");bN.className=logv?"":"on"}
+ if(bL){bL.textContent=L("logs");bL.className=logv?"on":""}
+ document.getElementById("newsKv").textContent=L(logv?"logs":"news");
+ document.getElementById("newsWin").textContent=L(logv?"logWin":"newsWin");
  var rows="";
- for(var i=0;i<es.length;i++){
- var e=es[i];
- rows+='<div class="nl">'+(e.at?'<span class="d" title="'+L("postAt")+'">'+
+ if(logv){
+  if(!evs.length){rows='<div class="nl ev dim">'+L("logEmpty")+"</div>"}
+  for(var i=0;i<evs.length;i++){
+   var e=evs[i];
+   var txt=(LNG==="zh"?e.zh:e.en)||e.en||e.zh||"";
+   rows+='<div class="nl ev"><span class="d">'+esc(fmtLogAt(e.at))+"</span>"+
+   '<span class="et '+evCls(e.kind)+'">'+esc(txt)+"</span></div>"}
+ }else{
+  if(!es.length){rows='<div class="nl ev dim">'+L("newsEmpty")+"</div>"}
+  for(var i=0;i<es.length;i++){
+  var e=es[i];
+  rows+='<div class="nl">'+(e.at?'<span class="d" title="'+L("postAt")+'">'+
  esc(fmtPostAt(e.at))+"</span>":"")+
- hlNews(esc(stripTco(e.text)))+"</div>"}
+  hlNews(esc(stripTco(e.text)))+"</div>"}
+ }
  var nb=document.getElementById("newsbox");
  if(rows!==newsSig){newsSig=rows;nb.innerHTML=rows}
  if(Date.now()>=newsHold&&!newsAtBottom(nb)){nb.scrollTop=nb.scrollHeight}}
@@ -1875,6 +1918,7 @@ class ControlApi:
             "credit_events": list((st.credit_events if st else []))[-5:],
             "reset_events": list((st.reset_events if st else []))[-8:],
             "news_log": list((st.news_log if st else []))[-60:],
+            "event_log": list((st.event_log if st else []))[-300:],
             "update": d.cached_update(),
             "threads": out_threads,
         }
