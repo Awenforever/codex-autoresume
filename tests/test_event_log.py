@@ -74,15 +74,41 @@ class TestQuotaEvents(unittest.TestCase):
 
 class TestSeedBackfill(unittest.TestCase):
     def test_backfill_from_existing_state_once(self):
+        from datetime import datetime, timedelta
+        now = datetime.now().astimezone()
+        t1 = (now - timedelta(days=3)).isoformat(timespec="seconds")
+        t2 = (now - timedelta(days=2)).isoformat(timespec="seconds")
+        t3 = (now - timedelta(days=1)).isoformat(timespec="seconds")
         d = _daemon()
-        d.state.credit_events = [{"landed_at": "2026-11-26T16:30:53+08:00",
-                                  "expires_at": 1798260490}]
-        d.state.reset_events = [{"kind": "weekly",
-                                 "at": "2026-11-27T11:41:43+08:00"}]
-        d.state.secondary_exhausted_at = "2026-11-27T11:40:00+08:00"
+        d.state.credit_events = [{"landed_at": t1, "expires_at": None}]
+        d.state.reset_events = [{"kind": "weekly", "at": t3}]
+        d.state.secondary_exhausted_at = t2
         d._seed_event_log()
         kinds = [e["kind"] for e in d.state.event_log]
         self.assertEqual(kinds, ["credit_granted", "exhausted_weekly",
                                  "reset_weekly"])
         d._seed_event_log()
         self.assertEqual(len(d.state.event_log), 3)
+
+
+class TestSeedWindow(unittest.TestCase):
+    def test_backfill_ignores_entries_older_than_seven_days(self):
+        d = _daemon()
+        old = (datetime.now().astimezone() - timedelta(days=9)).isoformat(
+            timespec="seconds")
+        d.state.credit_events = [{"landed_at": old, "expires_at": None}]
+        d.state.reset_events = [{"kind": "weekly", "at": old}]
+        d._seed_event_log()
+        self.assertEqual(d.state.event_log, [])
+
+    def test_prune_drops_stale_entries_on_startup(self):
+        d = _daemon()
+        old = (datetime.now().astimezone() - timedelta(days=9)).isoformat(
+            timespec="seconds")
+        new = (datetime.now().astimezone() - timedelta(days=1)).isoformat(
+            timespec="seconds")
+        d.state.event_log = [
+            {"at": old, "kind": "x", "zh": "旧", "en": "old"},
+            {"at": new, "kind": "y", "zh": "新", "en": "new"}]
+        d._prune_event_log()
+        self.assertEqual([e["kind"] for e in d.state.event_log], ["y"])

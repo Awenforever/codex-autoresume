@@ -200,8 +200,24 @@ class TestCodexViewCache(unittest.TestCase):
             def busy_threads(self):
                 return set()
 
-        with mock.patch.object(dm_mod, "CodexState", C):
+        with mock.patch.object(codexenv, "CodexState", C):
             d.codex_view()
             n = len(calls)
             d.codex_view()
         self.assertEqual(len(calls), n)
+
+
+class TestCodexViewFailure(unittest.TestCase):
+    def test_failure_is_not_cached(self):
+        d = _daemon()
+        calls = []
+
+        class Boom:
+            def __init__(self, *a, **k):
+                calls.append(1)
+                raise OSError("db busy")
+
+        with mock.patch.object(codexenv, "CodexState", Boom):
+            self.assertEqual(d.codex_view()["threads"], [])
+            self.assertEqual(d.codex_view()["threads"], [])
+        self.assertEqual(len(calls), 2)

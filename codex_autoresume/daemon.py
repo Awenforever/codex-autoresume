@@ -151,6 +151,7 @@ class Daemon:
                  __version__, self.codex_bin, self.codex_home)
         try:
             self.state = load_state(self.state_path)
+            self._prune_event_log()
             self._seed_event_log()
             self._sync_external_edits(force=True)
             self._repair_spawn_failure_budget()
@@ -249,8 +250,9 @@ class Daemon:
         a slow disk. One scan per poll interval is enough.
         """
         now = time.monotonic()
-        gen = self.cfg.get("general", {}) if isinstance(self.cfg, dict) else {}
-        ttl = max(10.0, float(gen.get("poll_interval_sec", 60)))
+        # the panel polls every 5s: keep the cached view fresh enough for
+        # running/started indicators, while removing the per-request scans
+        ttl = 10.0
         cache = getattr(self, "_codex_view", None)
         if cache and now - cache[0] < ttl:
             return cache[1]
@@ -261,7 +263,9 @@ class Daemon:
                     "goals": {g["thread_id"]: g for g in codex.goals()},
                     "busy": codex.busy_threads()}
         except Exception:
-            view = {"threads": [], "goals": {}, "busy": set()}
+            # a transient DB error must not stick for a whole TTL: do not
+            # cache the empty view, the next poll retries
+            return {"threads": [], "goals": {}, "busy": set()}
         self._codex_view = (now, view)
         return view
 
@@ -344,6 +348,7 @@ class Daemon:
         self.update_info()
         now = _now()
         self._sync_external_edits()
+        self._prune_event_log()
         if self.state.paused:
             log.debug("paused; skipping tick")
             return
@@ -967,6 +972,21 @@ class Daemon:
         st.event_log = kept[-400:]
         save_state(st)
 
+    def _prune_event_log(self) -> None:
+        """Enforce the 7-day window even after a long idle period."""
+        st = self.state
+        cutoff = _now() - timedelta(days=7)
+        kept = []
+        for e in st.event_log:
+            try:
+                if datetime.fromisoformat(e.get("at", "")) >= cutoff:
+                    kept.append(e)
+            except ValueError:
+                continue
+        if len(kept) != len(st.event_log):
+            st.event_log = kept
+            save_state(st)
+
     def _seed_event_log(self) -> None:
         """One-time backfill so the Log view is useful right after upgrade."""
         st = self.state
@@ -1000,6 +1020,17 @@ class Daemon:
                          "zh": "周额度耗尽（回溯）",
                          "en": "Weekly quota exhausted (backfill)",
                          "thread": ""})
+        # the log window is 7 days: a restart after a quiet week must not
+        # resurrect month-old credits/resets from the state lists
+        cutoff = _now() - timedelta(days=7)
+        fresh = []
+        for r in rows:
+            try:
+                if datetime.fromisoformat(r["at"]) >= cutoff:
+                    fresh.append(r)
+            except ValueError:
+                continue
+        rows = fresh
         if not rows:
             return
         rows.sort(key=lambda e: e.get("at") or "")
@@ -2399,8 +2430,8 @@ class Daemon:
                        and ((th := self.state.threads.get(g["thread_id"]))
                             is not None and (th.tracked or th.manual))]
             if limited != [thread_id]:
-                log.info("uia resume skipped: %d limited goals (ambiguous)",
-                         len(limited))
+                log.info("uia resume skipped: %d guarded limited goals "
+                         "(ambiguous)", len(limited))
                 return False
             from .uia import click_continue
             self._capture_resume_floor(thread_id, t)
@@ -2414,9 +2445,17 @@ class Daemon:
                 log.info("uia Continue not clickable: %s", res.get("detail"))
                 return False
             time.sleep(3)
-            status = {g["thread_id"]: g.get("status")
-                      for g in CodexState(self.codex_home).goals()}.get(thread_id)
+            after = {g["thread_id"]: g.get("status")
+                     for g in CodexState(self.codex_home).goals()}
+            status = after.get(thread_id)
             if status in ("usage_limited", "budget_limited", "blocked"):
+                wrong = [t for t in limited if t != thread_id
+                         and after.get(t) not in
+                         ("usage_limited", "budget_limited", "blocked")]
+                if wrong:
+                    log.warning("uia click resumed a different goal (%s); "
+                                "the visible conversation was not the target",
+                                ", ".join(t[:8] for t in wrong))
                 log.info("uia click did not flip goal %s (%s); busy",
                          thread_id[:8], status)
                 return False

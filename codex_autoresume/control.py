@@ -1536,7 +1536,7 @@ cardSwitch+"</div>"+
 if(!stale&&!threadsInteractive()){
 document.getElementById("threads").innerHTML=rows||
 '<div class="card empty">'+L("noThread")+"</div>"}
-else if(!stale){patchCardCredits(s)}
+else{patchCardCredits(s)}
 }).catch(function(e){
 if(window.__updating){
  hinfoParts().rows.innerHTML=
