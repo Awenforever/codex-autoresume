@@ -1752,6 +1752,7 @@ class ControlApi:
                 self._json({"error": "not found"}, 404)
 
         self.httpd = ThreadingHTTPServer((host, port), Handler)
+        self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever,
                                        name="cxr-control", daemon=True)
         self.thread.start()

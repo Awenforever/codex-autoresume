@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 import codex_autoresume.codexenv as codexenv
@@ -221,3 +221,38 @@ class TestCodexViewFailure(unittest.TestCase):
             self.assertEqual(d.codex_view()["threads"], [])
             self.assertEqual(d.codex_view()["threads"], [])
         self.assertEqual(len(calls), 2)
+
+
+class TestViewSnapshot(unittest.TestCase):
+    def test_cached_view_never_touches_db(self):
+        import time as _t
+        d = _daemon()
+        view = {"threads": [], "goals": {}, "busy": set()}
+        d._codex_view = (_t.monotonic(), view)
+
+        class Boom:
+            def __init__(self, *a, **k):
+                raise AssertionError("db touched on request thread")
+
+        with mock.patch.object(codexenv, "CodexState", Boom):
+            self.assertIs(d.codex_view(), view)
+
+    def test_refresh_keeps_last_good_view_on_failure(self):
+        import time as _t
+        d = _daemon()
+        old = {"threads": ["x"], "goals": {}, "busy": set()}
+        d._codex_view = (_t.monotonic(), old)
+        with mock.patch.object(codexenv, "CodexState",
+                               side_effect=OSError("db locked")):
+            d._refresh_codex_view_once()
+        self.assertIs(d.codex_view(), old)
+
+    def test_snapshot_interval_dense_near_reset(self):
+        d = _daemon()
+        d.cfg["limits_probe"]["poll_sec"] = 60
+        now = datetime.now().astimezone()
+        d.state.limit_until_iso = (now + timedelta(seconds=120)).isoformat()
+        d.state.limit_window = "primary"
+        self.assertEqual(d._snapshot_interval(), 15.0)
+        d.state.limit_until_iso = (now + timedelta(hours=2)).isoformat()
+        self.assertEqual(d._snapshot_interval(), 60.0)

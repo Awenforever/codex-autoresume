@@ -156,6 +156,11 @@ class Daemon:
             self._sync_external_edits(force=True)
             self._repair_spawn_failure_budget()
             self._repair_resume_budget()
+            # warm the panel snapshot before the HTTP server starts and keep
+            # it refreshed off the request path
+            self._refresh_codex_view_once()
+            threading.Thread(target=self._refresh_codex_view_loop,
+                             name="cxr-codex-view", daemon=True).start()
             control = None
             if self.cfg["control_api"]["enabled"]:
                 from .control import ControlApi
@@ -242,20 +247,15 @@ class Daemon:
             log.info("codex binary moved: %s -> %s", self.codex_bin, found)
             self.codex_bin = found
 
-    def codex_view(self) -> dict:
-        """Cached threads/goals/busy for the panel API.
+    def _refresh_codex_view_once(self) -> None:
+        """Read the Codex view off the HTTP path; keep the last good one.
 
-        The panel polls every 5s; doing three sqlite scans per request made
-        /api/status take ~1s and occasionally exceed the client timeout on
-        a slow disk. One scan per poll interval is enough.
+        The panel polls every 5s. Reading threads/goals/busy took ~1s on
+        this host and could block for seconds while the Codex app held a
+        database lock, which is what produced the intermittent >1s status
+        responses and the short full-timeout windows. The HTTP handler must
+        never touch the database: a background thread refreshes here.
         """
-        now = time.monotonic()
-        # the panel polls every 5s: keep the cached view fresh enough for
-        # running/started indicators, while removing the per-request scans
-        ttl = 10.0
-        cache = getattr(self, "_codex_view", None)
-        if cache and now - cache[0] < ttl:
-            return cache[1]
         from .codexenv import CodexState
         try:
             codex = CodexState(self.codex_home)
@@ -263,11 +263,25 @@ class Daemon:
                     "goals": {g["thread_id"]: g for g in codex.goals()},
                     "busy": codex.busy_threads()}
         except Exception:
-            # a transient DB error must not stick for a whole TTL: do not
-            # cache the empty view, the next poll retries
+            return                     # keep serving the previous snapshot
+        self._codex_view = (time.monotonic(), view)
+
+    def _refresh_codex_view_loop(self) -> None:
+        while True:
+            self._refresh_codex_view_once()
+            time.sleep(5.0)
+
+    def codex_view(self) -> dict:
+        """Panel snapshot; never queries the database on the caller's thread."""
+        cache = getattr(self, "_codex_view", None)
+        if cache is None:
+            # startup/tests: one read so the first response is useful;
+            # production warms this before the HTTP server starts
+            self._refresh_codex_view_once()
+            cache = getattr(self, "_codex_view", None)
+        if cache is None:
             return {"threads": [], "goals": {}, "busy": set()}
-        self._codex_view = (now, view)
-        return view
+        return cache[1]
 
     def _repair_spawn_failure_budget(self) -> None:
         """Undo resume budgets burned by app-server spawn errors.
@@ -913,9 +927,23 @@ class Daemon:
 
     # --------------------------------------------------------------- quota
 
+    def _snapshot_interval(self) -> float:
+        """Quota poll cadence; switch to 15s near a known window reset.
+
+        The normal 60–83s cadence delayed noticing the 01:44 reset until
+        01:45:12. Inside the last three minutes before a recorded window
+        deadline, probe more often so the resume starts promptly.
+        """
+        base = float(self.cfg["limits_probe"]["poll_sec"])
+        lim = self._active_limit()
+        if lim is not None:
+            remain = (lim[1] - _now()).total_seconds()
+            if remain <= 180:
+                return min(base, 15.0)
+        return base
+
     def _need_snapshot(self) -> bool:
-        refresh = float(self.cfg["limits_probe"]["poll_sec"])
-        return (time.monotonic() - self._snapshot_at) >= refresh
+        return (time.monotonic() - self._snapshot_at) >= self._snapshot_interval()
 
     def cached_models(self) -> list[dict]:
         """Cache-only read for HTTP handlers (never spawns)."""
@@ -1379,7 +1407,7 @@ class Daemon:
         if not self.cfg["limits_probe"]["use_app_server"]:
             return None
         if not force and self._snapshot and \
-                (time.monotonic() - self._snapshot_at) < self.cfg["limits_probe"]["poll_sec"]:
+                (time.monotonic() - self._snapshot_at) < self._snapshot_interval():
             return self._snapshot
         from .ratelimits import fetch_quota_http, fetch_quota_snapshot
         try:

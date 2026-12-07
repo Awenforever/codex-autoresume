@@ -303,3 +303,16 @@ three sqlite scans per 5-second poll (~1s each here, spiking past the client
 timeout on a slow disk); it now reads a view cached for one poll interval,
 and card credit counts are patched in place when the list is frozen by an
 open dropdown or active input.
+
+## 10. Panel status never touches the database (0.4.14)
+
+`/api/status` used to read threads/goals/busy on the request thread when its
+10s cache expired. Those three sqlite scans took ~1s here and could block
+for seconds while the Codex app held a database lock; concurrent polls then
+piled up and hit the panel's 4s timeout (the 25-second black window after a
+resume). Now a background thread refreshes the view every 5 seconds and the
+HTTP handler serves only the last good snapshot — it never opens the Codex
+databases. A failed refresh keeps the previous snapshot instead of blanking
+the panel. Near a recorded quota deadline (last 3 minutes) the quota probe
+cadence drops from the normal 60–83s to 15s so the reset is noticed and the
+resume starts promptly.
