@@ -1038,6 +1038,14 @@ if(window.__ordering)return true;
 if(b.querySelector(".dd.open"))return true;
 var a=document.activeElement;
 return !!(a&&b.contains(a)&&(a.tagName==="INPUT"||a.tagName==="TEXTAREA"))}
+/* the card list may be frozen while the user types or drags; account-level
+   numbers must still follow the header instead of showing stale values */
+function patchCardCredits(s){
+var q=(s&&s.quota)||{};
+var n=(q.credits_count!==undefined)?q.credits_count:q.credits;
+var txt=(n?("×"+n):L("noneC"));
+var els=document.querySelectorAll("#threads .ccred");
+for(var i=0;i<els.length;i++){els[i].textContent=txt}}
 /* goal completion, stage ends and ordinary-thread delivery are DIFFERENT
    states; the pill is the one place the panel says which one it is */
 function phaseInfo(t){
@@ -1457,7 +1465,7 @@ var cInfo=(cc0?("×"+cc0):L("noneC"));
 var cardSwitch='<div class="ctl tipn end" data-tip="'+esc(L("tipCard"))+'">'+
 '<label class="sw"><input type="checkbox"'+(t.reset_card?" checked":"")+
 ' onchange="setT(\''+jsq(t.id)+'\',{reset_card:this.checked})"><i></i></label>'+
-'<label>'+L("card")+'</label><span style="font-size:11px;color:var(--dim)">'+cInfo+"</span></div>";
+'<label>'+L("card")+'</label><span class="ccred" style="font-size:11px;color:var(--dim)">'+cInfo+"</span></div>";
 var promptRow="";
 if(!t.is_goal){
 promptRow='<div class="prow"><label style="font-size:12px;color:var(--dim)">'+L("prompt")+"</label>"+
@@ -1528,6 +1536,7 @@ cardSwitch+"</div>"+
 if(!stale&&!threadsInteractive()){
 document.getElementById("threads").innerHTML=rows||
 '<div class="card empty">'+L("noThread")+"</div>"}
+else if(!stale){patchCardCredits(s)}
 }).catch(function(e){
 if(window.__updating){
  hinfoParts().rows.innerHTML=
@@ -1758,14 +1767,23 @@ class ControlApi:
     def status(self) -> dict:
         d = self.daemon
         st = d.state
-        from .codexenv import CodexState
+        view = None
         try:
-            codex = CodexState(d.codex_home)
-            threads = codex.list_threads(limit=25)
-            goals = {g["thread_id"]: g for g in codex.goals()}
-            busy = codex.busy_threads()
+            view = d.codex_view()
         except Exception:
-            threads, goals, busy = [], {}, set()
+            view = None
+        if view is None:
+            from .codexenv import CodexState
+            try:
+                codex = CodexState(d.codex_home)
+                view = {"threads": codex.list_threads(limit=25),
+                        "goals": {g["thread_id"]: g for g in codex.goals()},
+                        "busy": codex.busy_threads()}
+            except Exception:
+                view = {}
+        threads = view.get("threads") or []
+        goals = view.get("goals") or {}
+        busy = view.get("busy") or set()
         out_threads = []
         for info in threads:
             t = st.threads.get(info.id)

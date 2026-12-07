@@ -64,6 +64,9 @@ class UAIGoalContinueTest(unittest.TestCase):
 
     def test_ambiguous_goals_skip_click(self):
         goals = _Goals([("g1", "usage_limited"), ("g2", "usage_limited")])
+        g2 = self.d.state.thread("g2")
+        g2.tracked = True
+        g2.manual = True
         with mock.patch.object(ce, "CodexState", goals), \
              mock.patch.object(uia, "click_continue") as click:
             ok = self.d._uia_goal_continue("g1", self.t)

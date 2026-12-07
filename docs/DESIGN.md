@@ -291,3 +291,15 @@ string without duplicating templates in JS; the panel renders local
 `MM-DD HH:MM` timestamps and colour-codes kinds (credit/reset = accent,
 exhaustion = warn, failure = danger). Retention is enforced on append, so a
 long-idle daemon cannot grow the file without bound.
+
+## 9. UIA ambiguity and status latency (0.4.13)
+
+The UIA fallback clicks the app's own Continue button, so it must not fire
+when the visible button could belong to a different goal. Ambiguity is now
+counted over **guarded** goals only: an unguarded conversation left in
+`usage_limited` (auto-resume off) no longer blocks the guarded one forever.
+Two guarded limited goals still refuse to click. The status API used to run
+three sqlite scans per 5-second poll (~1s each here, spiking past the client
+timeout on a slow disk); it now reads a view cached for one poll interval,
+and card credit counts are patched in place when the list is frozen by an
+open dropdown or active input.

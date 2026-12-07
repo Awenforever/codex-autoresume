@@ -10,6 +10,7 @@ from datetime import datetime
 from unittest import mock
 
 import codex_autoresume.codexenv as codexenv
+import codex_autoresume.daemon as dm_mod
 from codex_autoresume.config import DEFAULTS
 from codex_autoresume.daemon import Daemon, _today
 from codex_autoresume.state import WatcherState, save_state
@@ -125,3 +126,82 @@ class TestWiring(unittest.TestCase):
         self.assertIn("self._repair_resume_budget()", src)
         self.assertIn("uia goal Continue timed out", src)
         self.assertIn("uia Continue (turn) timed out", src)
+
+class TestUiaAmbiguity(unittest.TestCase):
+    """An UNGUARDED limited goal must not block the guarded one's UIA."""
+
+    def test_unguarded_limited_goal_is_ignored(self):
+        import codex_autoresume.uia as uia
+
+        class TwoGoals(_FakeCodex):
+            def goals(self):
+                return [
+                    {"thread_id": TID, "status": "usage_limited"},
+                    {"thread_id": "other-unguarded", "status": "usage_limited"},
+                ]
+
+        d = _daemon()
+        t = d.state.thread(TID)
+        t.tracked = True
+        t.manual = True
+        t.is_goal = True
+        other = d.state.thread("other-unguarded")
+        other.tracked = False
+        other.manual = False
+        with mock.patch.object(codexenv, "CodexState", TwoGoals), \
+                mock.patch.object(dm_mod, "CodexState", TwoGoals), \
+                mock.patch.object(uia, "click_continue",
+                                  return_value={"clicked": False,
+                                                "detail": "x"}) as click:
+            self.assertFalse(d._uia_goal_continue(TID, t))
+            self.assertEqual(click.call_count, 1)
+
+    def test_two_guarded_limited_goals_still_ambiguous(self):
+        import codex_autoresume.uia as uia
+
+        class TwoGuarded(_FakeCodex):
+            def goals(self):
+                return [
+                    {"thread_id": TID, "status": "usage_limited"},
+                    {"thread_id": "other-guarded", "status": "usage_limited"},
+                ]
+
+        d = _daemon()
+        for tid in (TID, "other-guarded"):
+            t = d.state.thread(tid)
+            t.tracked = True
+            t.manual = True
+            t.is_goal = True
+        t = d.state.thread(TID)
+        with mock.patch.object(codexenv, "CodexState", TwoGuarded), \
+                mock.patch.object(dm_mod, "CodexState", TwoGuarded), \
+                mock.patch.object(uia, "click_continue",
+                                  return_value={"clicked": True,
+                                                "detail": "x"}) as click:
+            self.assertFalse(d._uia_goal_continue(TID, t))
+            self.assertEqual(click.call_count, 0)
+
+
+class TestCodexViewCache(unittest.TestCase):
+    def test_second_call_uses_cache(self):
+        d = _daemon()
+        calls = []
+
+        class C:
+            def __init__(self, *a, **k):
+                calls.append(1)
+
+            def list_threads(self, limit=25):
+                return []
+
+            def goals(self):
+                return []
+
+            def busy_threads(self):
+                return set()
+
+        with mock.patch.object(dm_mod, "CodexState", C):
+            d.codex_view()
+            n = len(calls)
+            d.codex_view()
+        self.assertEqual(len(calls), n)

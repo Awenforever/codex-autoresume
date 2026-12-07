@@ -1188,3 +1188,11 @@ console.log(JSON.stringify({logHtml:logHtml,logWin:logWin,logOn:logOn,
         self.assertNotIn("Spent one", got["newsHtml"])
         self.assertEqual(got["newsWin"], "last 48h")
         self.assertEqual(got["newsOn"], "on")
+
+
+class PanelCardCreditsTest(unittest.TestCase):
+    def test_cards_patch_credits_in_place(self):
+        from codex_autoresume.control import PANEL_HTML
+        self.assertIn('class="ccred"', PANEL_HTML)
+        self.assertIn("function patchCardCredits", PANEL_HTML)
+        self.assertIn("patchCardCredits(s)", PANEL_HTML)

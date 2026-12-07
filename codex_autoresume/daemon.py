@@ -241,6 +241,30 @@ class Daemon:
             log.info("codex binary moved: %s -> %s", self.codex_bin, found)
             self.codex_bin = found
 
+    def codex_view(self) -> dict:
+        """Cached threads/goals/busy for the panel API.
+
+        The panel polls every 5s; doing three sqlite scans per request made
+        /api/status take ~1s and occasionally exceed the client timeout on
+        a slow disk. One scan per poll interval is enough.
+        """
+        now = time.monotonic()
+        gen = self.cfg.get("general", {}) if isinstance(self.cfg, dict) else {}
+        ttl = max(10.0, float(gen.get("poll_interval_sec", 60)))
+        cache = getattr(self, "_codex_view", None)
+        if cache and now - cache[0] < ttl:
+            return cache[1]
+        from .codexenv import CodexState
+        try:
+            codex = CodexState(self.codex_home)
+            view = {"threads": codex.list_threads(limit=25),
+                    "goals": {g["thread_id"]: g for g in codex.goals()},
+                    "busy": codex.busy_threads()}
+        except Exception:
+            view = {"threads": [], "goals": {}, "busy": set()}
+        self._codex_view = (now, view)
+        return view
+
     def _repair_spawn_failure_budget(self) -> None:
         """Undo resume budgets burned by app-server spawn errors.
 
@@ -2371,7 +2395,9 @@ class Daemon:
             goals = CodexState(self.codex_home).goals()
             limited = [g["thread_id"] for g in goals
                        if g.get("status") in ("usage_limited", "budget_limited",
-                                              "blocked")]
+                                              "blocked")
+                       and ((th := self.state.threads.get(g["thread_id"]))
+                            is not None and (th.tracked or th.manual))]
             if limited != [thread_id]:
                 log.info("uia resume skipped: %d limited goals (ambiguous)",
                          len(limited))
