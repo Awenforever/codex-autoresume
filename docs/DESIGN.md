@@ -337,10 +337,14 @@ pointerdown + forced refresh leaves the same node in place.
 ## 12. Account awareness (0.4.16)
 
 `auth.json` is the only quota source, and the usage API answers for the
-token's own account — a `chatgpt-account-id` header pointing at another
-workspace did not change the response in testing. Quota snapshots now carry
-the JWT `chatgpt_account_id` and `chatgpt_plan_type`, the log line records
-them, and a change of account logs `account_switch`. Either identity change
+**access token's** workspace — a `chatgpt-account-id` header pointing at
+another workspace did not change the response in testing. Quota snapshots
+carry `chatgpt_account_id` / `chatgpt_plan_type` decoded from the access
+token (the ID token is only a fallback: it lags a workspace switch, on
+2026-12-09 by about eight hours, which mislabelled Business quota as the
+personal account and inverted the Other-account badges until 0.4.18). The
+log line records the identity, and a change of account logs
+`account_switch`. Either identity change
 (account or plan) clears the old global limit evidence and the per-thread
 reset markers, and ignores still-live interruptions recorded before it —
 0.4.17 tightening after a 5h rollover at 11:58 was re-attributed to the

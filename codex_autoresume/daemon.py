@@ -1550,6 +1550,9 @@ class Daemon:
         """
         self._identity_switch_at = _now()
         self._clear_limit()
+        # model availability differs per plan; don't serve the old catalog
+        self._models = None
+        self._models_at = 0.0
         changed = False
         for t in self.state.threads.values():
             if t.last_reset_at:

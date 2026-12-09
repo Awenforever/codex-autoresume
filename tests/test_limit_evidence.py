@@ -93,9 +93,13 @@ class TestLimitEvidence(unittest.TestCase):
         t.tracked = True
         t.last_kind = "usage_primary"
         t.last_reset_at = reset.isoformat()
+        self.d._models = [{"id": "old-plan-model"}]
+        self.d._models_at = 123.0
         self.d._on_identity_switch()
         self.assertIsNone(self.d._active_limit())
         self.assertIsNone(t.last_reset_at)
+        self.assertIsNone(self.d._models)
+        self.assertEqual(self.d._models_at, 0.0)
         # the next tick must not resurrect the old identity's block
         self.d._restore_limit_evidence()
         self.assertIsNone(self.d._active_limit())

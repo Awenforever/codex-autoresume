@@ -323,20 +323,32 @@ WHAM_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credit
 
 
 def _token_identity(auth: dict) -> tuple[str | None, str | None]:
-    """(account_id, plan_type) from the ID token claims, no secrets."""
+    """(account_id, plan_type) from the access-token claims, no secrets.
+
+    The access token is what the usage API actually answers for, and a
+    workspace switch rewrites it right away. The ID token lags behind — on
+    2026-12-09 it still named the personal account hours after switching
+    to the Business workspace, so the panel labelled Business quota with
+    the personal account and the Other-account badges were wrong. Use the
+    ID token only when the access token is not a JWT.
+    """
     import base64
     import json as _json
-    tok = (auth.get("tokens") or {}).get("id_token") or ""
-    try:
-        payload = tok.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        claims = _json.loads(base64.urlsafe_b64decode(payload.encode()))
-        authc = claims.get("https://api.openai.com/auth") or {}
-        acc = authc.get("chatgpt_account_id")
-        plan = authc.get("chatgpt_plan_type")
-        return (acc or None, plan or None)
-    except Exception:
-        return (None, None)
+    tokens = auth.get("tokens") or {}
+    for key in ("access_token", "id_token"):
+        tok = tokens.get(key) or ""
+        try:
+            payload = tok.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            claims = _json.loads(base64.urlsafe_b64decode(payload.encode()))
+            authc = claims.get("https://api.openai.com/auth") or {}
+            acc = authc.get("chatgpt_account_id")
+            plan = authc.get("chatgpt_plan_type")
+            if acc or plan:
+                return (acc or None, plan or None)
+        except Exception:
+            continue
+    return (None, None)
 
 
 def _wininet_proxy() -> str | None:
@@ -396,9 +408,10 @@ def fetch_quota_http(codex_home: str, timeout: float = 20) -> QuotaSnapshot:
         raise RateLimitError("auth.json unreadable: %s" % e)
     if not token:
         raise RateLimitError("auth.json has no access_token (logged out?)")
-    # The JWT identity is authoritative; tokens.account_id can be stale from
-    # a previous workspace login and would label the snapshot with the wrong
-    # account (the API itself still answers for the token's account).
+    # The access token's claims are authoritative; tokens.account_id and the
+    # ID token can be stale from a previous workspace login and would label
+    # the snapshot with the wrong account (the API answers for the access
+    # token's workspace).
     jwt_account, jwt_plan = _token_identity(auth)
     if jwt_account:
         account = jwt_account

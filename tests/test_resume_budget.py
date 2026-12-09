@@ -259,16 +259,38 @@ class TestViewSnapshot(unittest.TestCase):
 
 
 class TestAccountAwareness(unittest.TestCase):
-    def test_token_identity_from_jwt(self):
+    @staticmethod
+    def _jwt(account, plan):
         import base64
         import json as _json
-        import codex_autoresume.ratelimits as rl
         claims = {"https://api.openai.com/auth": {
-            "chatgpt_account_id": "acc-123", "chatgpt_plan_type": "plus"}}
+            "chatgpt_account_id": account, "chatgpt_plan_type": plan}}
         payload = base64.urlsafe_b64encode(
             _json.dumps(claims).encode()).decode().rstrip("=")
-        auth = {"tokens": {"id_token": "x." + payload + ".y"}}
+        return "x." + payload + ".y"
+
+    def test_token_identity_falls_back_to_id_token(self):
+        import codex_autoresume.ratelimits as rl
+        auth = {"tokens": {"id_token": self._jwt("acc-123", "plus")}}
         self.assertEqual(rl._token_identity(auth), ("acc-123", "plus"))
+
+    def test_access_token_wins_over_stale_id_token(self):
+        # 2026-12-09: after switching back to personal, the access token
+        # already named the personal workspace while the ID token still
+        # named Business hours later; the API answers for the access token
+        import codex_autoresume.ratelimits as rl
+        auth = {"tokens": {
+            "access_token": self._jwt("personal-acc", "plus"),
+            "id_token": self._jwt("business-acc", "team")}}
+        self.assertEqual(rl._token_identity(auth),
+                         ("personal-acc", "plus"))
+
+    def test_non_jwt_access_token_uses_id_token(self):
+        import codex_autoresume.ratelimits as rl
+        auth = {"tokens": {
+            "access_token": "opaque-token",
+            "id_token": self._jwt("acc-9", "team")}}
+        self.assertEqual(rl._token_identity(auth), ("acc-9", "team"))
 
     def test_credit_skipped_for_other_account(self):
         import codex_autoresume.ratelimits as rl
