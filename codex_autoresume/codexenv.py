@@ -138,6 +138,8 @@ class ThreadInfo:
     archived: int = 0
     cwd: str = ""
     name: str | None = None
+    # ChatGPT workspace/account that created the thread; None for old rows
+    creator_account_id: str | None = None
 
 
 @dataclass
@@ -393,10 +395,19 @@ class CodexState:
         con = _connect_ro(self._state_db)
         try:
             where = "" if include_archived else "WHERE archived = 0"
-            rows = con.execute(
-                "SELECT id, title, model, reasoning_effort, updated_at_ms, "
-                "archived, cwd, name FROM threads %s "
-                "ORDER BY updated_at_ms DESC LIMIT %d" % (where, limit)).fetchall()
+            try:
+                rows = con.execute(
+                    "SELECT id, title, model, reasoning_effort, updated_at_ms, "
+                    "archived, cwd, name, creator_account_id FROM threads %s "
+                    "ORDER BY updated_at_ms DESC LIMIT %d"
+                    % (where, limit)).fetchall()
+            except sqlite3.OperationalError:
+                # older DBs (and test fixtures) lack creator_account_id
+                rows = [r + (None,) for r in con.execute(
+                    "SELECT id, title, model, reasoning_effort, updated_at_ms, "
+                    "archived, cwd, name FROM threads %s "
+                    "ORDER BY updated_at_ms DESC LIMIT %d"
+                    % (where, limit)).fetchall()]
         finally:
             con.close()
         return [ThreadInfo(*r) for r in rows]

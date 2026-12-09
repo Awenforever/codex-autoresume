@@ -1207,3 +1207,12 @@ class PanelCardClickGuardTest(unittest.TestCase):
         for s in ("threadsSig", "__pressing", "__interactUntil",
                   "rows!==threadsSig", "THREADS_HOLD_MS"):
             self.assertIn(s, PANEL_HTML)
+
+
+class PanelAccountBadgeTest(unittest.TestCase):
+    def test_other_account_badge_and_source(self):
+        from codex_autoresume.control import PANEL_HTML
+        self.assertEqual(PANEL_HTML.count("acctOther:"), 2)
+        self.assertEqual(PANEL_HTML.count("acctOtherTip:"), 2)
+        self.assertIn("t.other_account?", PANEL_HTML)
+        self.assertIn('q.account?', PANEL_HTML)

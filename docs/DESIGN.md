@@ -328,3 +328,15 @@ list blocks rebuilding until pointerup plus a 1.5s grace period, giving the
 POST time to land before the next render. Verified in a headless browser:
 a card node survives 12 seconds of polls unchanged, and an in-flight
 pointerdown + forced refresh leaves the same node in place.
+
+## 12. Account awareness (0.4.16)
+
+`auth.json` is the only quota source, and the usage API answers for the
+token's own account — a `chatgpt-account-id` header pointing at another
+workspace did not change the response in testing. Quota snapshots now carry
+the JWT `chatgpt_account_id` and `chatgpt_plan_type`, the log line records
+them, and a change of account logs `account_switch` and clears the old
+account's global limit evidence. The panel shows the quota source next to
+"Usage" and marks threads whose `creator_account_id` differs from the
+account the guard reads as **Other account**. Reset credits are never spent
+on a thread created by another account.

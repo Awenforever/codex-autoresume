@@ -113,6 +113,9 @@ class QuotaSnapshot:
     primary: Window = field(default_factory=Window)
     secondary: Window = field(default_factory=Window)
     plan_type: str | None = None
+    # the account this snapshot belongs to (JWT chatgpt_account_id when
+    # available, else the configured header value); None when unknown
+    account_id: str | None = None
     rate_limit_reached_type: str | None = None
     reset_credits: list[ResetCredit] = field(default_factory=list)
     # authoritative count from availableCount / available_count; the
@@ -319,6 +322,23 @@ WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 WHAM_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
 
 
+def _token_identity(auth: dict) -> tuple[str | None, str | None]:
+    """(account_id, plan_type) from the ID token claims, no secrets."""
+    import base64
+    import json as _json
+    tok = (auth.get("tokens") or {}).get("id_token") or ""
+    try:
+        payload = tok.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = _json.loads(base64.urlsafe_b64decode(payload.encode()))
+        authc = claims.get("https://api.openai.com/auth") or {}
+        acc = authc.get("chatgpt_account_id")
+        plan = authc.get("chatgpt_plan_type")
+        return (acc or None, plan or None)
+    except Exception:
+        return (None, None)
+
+
 def _wininet_proxy() -> str | None:
     """System (WinINET) proxy from the registry, if enabled.
 
@@ -376,6 +396,12 @@ def fetch_quota_http(codex_home: str, timeout: float = 20) -> QuotaSnapshot:
         raise RateLimitError("auth.json unreadable: %s" % e)
     if not token:
         raise RateLimitError("auth.json has no access_token (logged out?)")
+    # The JWT identity is authoritative; tokens.account_id can be stale from
+    # a previous workspace login and would label the snapshot with the wrong
+    # account (the API itself still answers for the token's account).
+    jwt_account, jwt_plan = _token_identity(auth)
+    if jwt_account:
+        account = jwt_account
 
     headers = {"Authorization": "Bearer " + token,
                "User-Agent": "codex-autoresume/0.3",
@@ -415,7 +441,8 @@ def fetch_quota_http(codex_home: str, timeout: float = 20) -> QuotaSnapshot:
         not bool(rl.get("limit_reached")),
         primary=_win(rl.get("primary_window")),
         secondary=_win(rl.get("secondary_window")),
-        plan_type=body.get("plan_type"),
+        plan_type=body.get("plan_type") or jwt_plan,
+        account_id=account,
     )
     # the usage payload already carries the authoritative count; seed it
     # so a failure of the detail endpoint below cannot hide the cards

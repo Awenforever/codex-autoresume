@@ -256,3 +256,41 @@ class TestViewSnapshot(unittest.TestCase):
         self.assertEqual(d._snapshot_interval(), 15.0)
         d.state.limit_until_iso = (now + timedelta(hours=2)).isoformat()
         self.assertEqual(d._snapshot_interval(), 60.0)
+
+
+class TestAccountAwareness(unittest.TestCase):
+    def test_token_identity_from_jwt(self):
+        import base64
+        import json as _json
+        import codex_autoresume.ratelimits as rl
+        claims = {"https://api.openai.com/auth": {
+            "chatgpt_account_id": "acc-123", "chatgpt_plan_type": "plus"}}
+        payload = base64.urlsafe_b64encode(
+            _json.dumps(claims).encode()).decode().rstrip("=")
+        auth = {"tokens": {"id_token": "x." + payload + ".y"}}
+        self.assertEqual(rl._token_identity(auth), ("acc-123", "plus"))
+
+    def test_credit_skipped_for_other_account(self):
+        import codex_autoresume.ratelimits as rl
+        from codex_autoresume.ratelimits import QuotaSnapshot, Window
+
+        class FakeThread:
+            id = TID
+            creator_account_id = "other-acc"
+
+        d = _daemon()
+        t = d.state.thread(TID)
+        t.tracked = True
+        t.guard_reset_card = True
+        t.last_kind = "usage_weekly"
+        d.codex_view = lambda: {"threads": [FakeThread()], "goals": {}, "busy": set()}
+        snap = QuotaSnapshot(primary=Window(used_percent=10),
+                             secondary=Window(used_percent=100),
+                             reset_credits_available=2,
+                             account_id="active-acc")
+        with mock.patch.object(rl, "consume_reset_credit") as consume, \
+                mock.patch.object(rl, "fetch_quota_http",
+                                  side_effect=rl.RateLimitError("offline")):
+            d._maybe_consume_reset_card(snap)
+        consume.assert_not_called()
+        self.assertEqual(t.resume_count_today, 0)

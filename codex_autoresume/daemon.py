@@ -1331,6 +1331,26 @@ class Daemon:
         qualifying = self._weekly_blocked_threads()
         if not qualifying:
             return
+        # credits belong to the account the snapshot was read for; never
+        # spend them on a thread created by another workspace
+        active_acc = snapshot.account_id
+        if active_acc:
+            view = self.codex_view()
+            acc_by = {i.id: getattr(i, "creator_account_id", None)
+                      for i in (view.get("threads") or [])}
+            keep, skipped = [], []
+            for tid, t in qualifying:
+                ta = acc_by.get(tid)
+                if ta and ta != active_acc:
+                    skipped.append(tid)
+                else:
+                    keep.append((tid, t))
+            if skipped:
+                log.warning("reset credit skipped for %s: thread belongs to "
+                            "another account", [t[:8] for t in skipped])
+            qualifying = keep
+            if not qualifying:
+                return
         last = None
         for tid, t in self.state.threads.items():
             for h in t.history[-3:]:
@@ -1446,11 +1466,26 @@ class Daemon:
             self._watch_reset_credits()
             self._record_reset_events()
             p, s = self._snapshot.primary, self._snapshot.secondary
+            acc = self._snapshot.account_id
+            prev_acc = getattr(self, "_quota_account", None)
+            if acc and prev_acc and acc != prev_acc:
+                log.warning("quota account changed: %s*** -> %s*** (plan %s)",
+                            prev_acc[:8], acc[:8], self._snapshot.plan_type)
+                self._log_event(
+                    "account_switch",
+                    "额度账号切换：%s… → %s…（%s）" % (
+                        prev_acc[:6], acc[:6], self._snapshot.plan_type or "?"),
+                    "Quota account switched: %s… -> %s… (%s)" % (
+                        prev_acc[:6], acc[:6], self._snapshot.plan_type or "?"))
+                # the old account's window evidence must not gate the new one
+                self._clear_limit()
+            self._quota_account = acc
             log.info("quota snapshot: allowed=%s primary=%s%% "
-                     "secondary=%s%% credits=%d",
+                     "secondary=%s%% credits=%d account=%s plan=%s",
                      self._snapshot.ordinary_usage_allowed,
                      p.used_percent, s.used_percent,
-                     self._snapshot.reset_credits_count)
+                     self._snapshot.reset_credits_count,
+                     (acc[:8] + "***") if acc else "?", self._snapshot.plan_type)
         return self._snapshot
 
     # ------------------------------------------------ quota-limit evidence
