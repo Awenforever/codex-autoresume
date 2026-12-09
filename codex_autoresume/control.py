@@ -1038,6 +1038,16 @@ if(window.__ordering)return true;
 if(b.querySelector(".dd.open"))return true;
 var a=document.activeElement;
 return !!(a&&b.contains(a)&&(a.tagName==="INPUT"||a.tagName==="TEXTAREA"))}
+/* a poll that replaces the card nodes between pointerdown and click
+   swallows that first click; remember presses and give the POST a moment
+   to land before the list is allowed to rebuild again */
+var threadsSig="",THREADS_HOLD_MS=1500;
+document.addEventListener("pointerdown",function(e){
+if(e.target&&e.target.closest&&e.target.closest("#threads")){
+window.__pressing=true;window.__interactUntil=Date.now()+THREADS_HOLD_MS}},true);
+document.addEventListener("pointerup",function(){
+window.__pressing=false;window.__interactUntil=Date.now()+THREADS_HOLD_MS},true);
+document.addEventListener("pointercancel",function(){window.__pressing=false},true);
 /* the card list may be frozen while the user types or drags; account-level
    numbers must still follow the header instead of showing stale values */
 function patchCardCredits(s){
@@ -1531,11 +1541,15 @@ esc((t.title||"")||String(t.id||"").slice(0,13))+'</span><span class="tbadges">'
 cardSwitch+"</div>"+
 '<div class="controls2">'+modelCtl+rsel+prioCtl+"</div>"+promptRow+"</div>";
 }
-/* never rebuild the list under an open dropdown or mid-typing: the
-   rebuild is what used to swallow the dropdown the instant it opened */
-if(!stale&&!threadsInteractive()){
-document.getElementById("threads").innerHTML=rows||
-'<div class="card empty">'+L("noThread")+"</div>"}
+/* Rebuild only when the rendered content actually changed, and never while
+   the user is pressing a control: replacing the nodes between pointerdown
+   and click is what swallowed the first click on a card button. */
+var blocked=stale||threadsInteractive()||window.__pressing||
+ Date.now()<(window.__interactUntil||0);
+if(!blocked){
+ if(rows!==threadsSig){threadsSig=rows;
+  document.getElementById("threads").innerHTML=rows||
+  '<div class="card empty">'+L("noThread")+"</div>"}}
 else{patchCardCredits(s)}
 }).catch(function(e){
 if(window.__updating){

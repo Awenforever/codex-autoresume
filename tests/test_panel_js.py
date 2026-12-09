@@ -589,7 +589,8 @@ class PanelDropdownTest(unittest.TestCase):
         js = _panel_js()
         self.assertIn('b.querySelector(".dd.open")', js)
         self.assertIn('a.tagName==="INPUT"', js)
-        self.assertIn("if(!stale&&!threadsInteractive()){", js)
+        self.assertIn("var blocked=stale||threadsInteractive()||window.__pressing", js)
+        self.assertIn("if(rows!==threadsSig){", js)
         # the guarded assignment is the one that writes the rows
         body = _fn(js, "refresh")
         self.assertIn("threadsInteractive()", body)
@@ -1196,3 +1197,13 @@ class PanelCardCreditsTest(unittest.TestCase):
         self.assertIn('class="ccred"', PANEL_HTML)
         self.assertIn("function patchCardCredits", PANEL_HTML)
         self.assertIn("patchCardCredits(s)", PANEL_HTML)
+
+
+class PanelCardClickGuardTest(unittest.TestCase):
+    """A poll must not replace card nodes mid-click or on identical content."""
+
+    def test_rebuild_guards(self):
+        from codex_autoresume.control import PANEL_HTML
+        for s in ("threadsSig", "__pressing", "__interactUntil",
+                  "rows!==threadsSig", "THREADS_HOLD_MS"):
+            self.assertIn(s, PANEL_HTML)

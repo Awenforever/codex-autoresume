@@ -316,3 +316,15 @@ databases. A failed refresh keeps the previous snapshot instead of blanking
 the panel. Near a recorded quota deadline (last 3 minutes) the quota probe
 cadence drops from the normal 60–83s to 15s so the reset is noticed and the
 resume starts promptly.
+
+## 11. Card clicks survive polling (0.4.15)
+
+Every 5s status poll used to replace `#threads.innerHTML` unconditionally, so
+a poll landing between pointerdown and click replaced the button node and
+the click never fired — most visibly on the first click after focusing the
+page (focus triggers an immediate refresh). The list now rebuilds only when
+the rendered rows actually changed (`threadsSig`), and any press inside the
+list blocks rebuilding until pointerup plus a 1.5s grace period, giving the
+POST time to land before the next render. Verified in a headless browser:
+a card node survives 12 seconds of polls unchanged, and an in-flight
+pointerdown + forced refresh leaves the same node in place.
