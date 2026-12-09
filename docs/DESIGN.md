@@ -133,11 +133,16 @@ detect (read-only sqlite)  ──▶  planner (pure logic)  ──▶  daemon lo
   its reset time overrides a trailing snapshot (which may still read 99%)
   until a clearly newer window is observed. The opposite also holds: the
   interruption only owns the thread while it is still the **newest** turn,
-  and only for the lifetime of the window it happened in (6h primary / 7d
-  weekly). A later completed or interrupted turn means the user moved on,
+  and only while the window it happened in is still open. A reset boundary
+  already in the past never asserts a block (a turn refused seconds before
+  a rollover can be folded after it), so a fresh window always starts
+  usable. A later completed or interrupted turn means the user moved on,
   and a stop from days ago is finished work — neither may receive an
   injected prompt. State records `last_turn_id` so this can be rechecked at
-  send time, not just at scheduling time.
+  send time, not just at scheduling time. An account or plan switch is an
+  identity change: the old evidence and per-thread reset markers are
+  dropped, and interruptions recorded before the switch are ignored, so
+  the previous identity's windows cannot park threads under the new one.
 - **Arming after the fact adopts real evidence**: enabling the guard for a
   conversation that was interrupted *before* the guard existed cannot rely
   on a detection event (cold start seeds that history as seen). Instead the
@@ -335,8 +340,11 @@ pointerdown + forced refresh leaves the same node in place.
 token's own account — a `chatgpt-account-id` header pointing at another
 workspace did not change the response in testing. Quota snapshots now carry
 the JWT `chatgpt_account_id` and `chatgpt_plan_type`, the log line records
-them, and a change of account logs `account_switch` and clears the old
-account's global limit evidence. The panel shows the quota source next to
+them, and a change of account logs `account_switch`. Either identity change
+(account or plan) clears the old global limit evidence and the per-thread
+reset markers, and ignores still-live interruptions recorded before it —
+0.4.17 tightening after a 5h rollover at 11:58 was re-attributed to the
+fresh window and pinned the panel at 100% until 16:58. The panel shows the quota source next to
 "Usage" and marks threads whose `creator_account_id` differs from the
 account the guard reads as **Other account**. Reset credits are never spent
 on a thread created by another account.

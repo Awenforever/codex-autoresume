@@ -88,6 +88,7 @@ class Daemon:
         self._models: list[dict] | None = None
         self._models_at: float = 0.0
         self._usage_samples: list[tuple] = []
+        self._identity_switch_at: datetime | None = None
         self._seen_credit_ids: set[str] = set()
         self._notified_credits = False
         self._announcement: dict | None = None
@@ -1478,7 +1479,7 @@ class Daemon:
                     "Quota account switched: %s… -> %s… (%s)" % (
                         prev_acc[:6], acc[:6], self._snapshot.plan_type or "?"))
                 # the old account's window evidence must not gate the new one
-                self._clear_limit()
+                self._on_identity_switch()
             self._quota_account = acc
             log.info("quota snapshot: allowed=%s primary=%s%% "
                      "secondary=%s%% credits=%d account=%s plan=%s",
@@ -1537,6 +1538,25 @@ class Daemon:
         st.limit_window = None
         log.info("quota-limit evidence cleared%s",
                  (" (%s window reset)" % window) if window else "")
+
+    def _on_identity_switch(self) -> None:
+        """A different account/plan now owns the quota windows.
+
+        Interruption evidence and thread reset markers describe the previous
+        identity's windows; re-applying them under the new identity parks
+        healthy threads until an old boundary. Events recorded before the
+        switch are ignored via ``_identity_switch_at`` so the same tick
+        cannot write the old evidence back.
+        """
+        self._identity_switch_at = _now()
+        self._clear_limit()
+        changed = False
+        for t in self.state.threads.values():
+            if t.last_reset_at:
+                t.last_reset_at = None
+                changed = True
+        if changed:
+            save_state(self.state)
 
     def _restore_limit_evidence(self) -> None:
         """Re-derive the limit from persisted thread evidence.
@@ -1618,22 +1638,25 @@ class Daemon:
         """Turn interruption evidence into a persisted window limit."""
         from .timeparse import classify_window
         now = _now()
+        switched = getattr(self, "_identity_switch_at", None)
         for e in events:
             if e.kind in ("usage_primary", "usage_weekly"):
                 window = "weekly" if e.kind == "usage_weekly" else "primary"
-                # an interruption only describes the window it happened in:
-                # when its reset boundary is already past AND that whole
-                # window has provably ended, the account is usable again and
-                # the event must not assert a block (a failure adopted from
-                # days ago would otherwise blind-block a healthy account)
-                horizon = (timedelta(days=7) if window == "weekly"
-                           else timedelta(hours=6))
-                if (e.reset_at is not None and e.reset_at <= now
-                        and e.occurred_at is not None
-                        and now - e.occurred_at > horizon):
+                # an interruption recorded under the previous account/plan
+                # describes windows this identity does not have
+                if (switched is not None and e.occurred_at is not None
+                        and e.occurred_at < switched):
                     continue
-                if e.reset_at is not None and e.reset_at > now:
-                    self._set_limit(window, e.reset_at)
+                if e.reset_at is not None:
+                    # only a boundary still in the future proves the CURRENT
+                    # window empty. Once it has passed, the interrupted
+                    # window ended and the next one starts usable: a refusal
+                    # seconds before a rollover is processed after it and
+                    # must not gate the fresh window until its own reset
+                    # (2026-12-09: 5h reset at 11:58, panel pinned at 100%
+                    # until 16:58).
+                    if e.reset_at > now:
+                        self._set_limit(window, e.reset_at)
                     continue
                 # reset time absent/unparsable: the CURRENT window's reset is
                 # still the right boundary; only fall back to a blind block
@@ -1766,6 +1789,7 @@ class Daemon:
         if plan is not None and st.weekly_ratio_plan not in (None, plan):
             log.info("plan changed %s -> %s: weekly ratio pool cleared",
                      st.weekly_ratio_plan, plan)
+            self._on_identity_switch()
             st.weekly_ratio_windows = []
             st.weekly_ratio_b = None
             st.weekly_ratio_p0 = st.weekly_ratio_s0 = None

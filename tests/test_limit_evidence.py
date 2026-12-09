@@ -60,6 +60,79 @@ class TestLimitEvidence(unittest.TestCase):
                                     self.snap(p=20, s=99, s_reset=reset))
         self.assertEqual(self.d._active_limit()[0], "weekly")
 
+    def test_past_reset_event_does_not_block_the_next_window(self):
+        # 2026-12-09: a turn refused seconds before the 5h rollover was
+        # folded after it; the fresh window must start usable
+        old_reset = self.now - timedelta(seconds=10)
+        raw = self.snap(p=0, p_reset=self.now + timedelta(hours=5))
+        self.d._note_limit_evidence(
+            [self.usage_event("usage_primary", old_reset)], raw)
+        self.assertIsNone(self.d._active_limit())
+        self.assertEqual(raw.primary.used_percent, 0)
+
+    def test_past_reset_event_is_not_repointed_at_new_window(self):
+        # even when the snapshot trails at 100% of the OLD window, a past
+        # boundary must not fall back to the NEXT window's reset time
+        old_reset = self.now - timedelta(seconds=10)
+        new_reset = self.now + timedelta(hours=5)
+        raw = self.snap(p=100, p_reset=new_reset)
+        self.d._note_limit_evidence(
+            [self.usage_event("usage_primary", old_reset)], raw)
+        self.assertIsNone(self.d._active_limit())
+
+    def test_unknown_reset_still_uses_current_window(self):
+        raw = self.snap(p=99, p_reset=self.now + timedelta(hours=4))
+        self.d._note_limit_evidence(
+            [self.usage_event("usage_primary", None)], raw)
+        self.assertEqual(self.d._active_limit()[0], "primary")
+
+    def test_identity_switch_drops_old_evidence_and_markers(self):
+        reset = self.now + timedelta(minutes=15)
+        self.d._set_limit("primary", reset)
+        t = self.d.state.thread("t1")
+        t.tracked = True
+        t.last_kind = "usage_primary"
+        t.last_reset_at = reset.isoformat()
+        self.d._on_identity_switch()
+        self.assertIsNone(self.d._active_limit())
+        self.assertIsNone(t.last_reset_at)
+        # the next tick must not resurrect the old identity's block
+        self.d._restore_limit_evidence()
+        self.assertIsNone(self.d._active_limit())
+
+    def test_old_identity_event_is_not_applied_after_switch(self):
+        # a live interruption from the previous account/plan
+        self.d._identity_switch_at = self.now
+        ev = self.usage_event("usage_weekly",
+                              self.now + timedelta(days=5))
+        ev.occurred_at = self.now - timedelta(minutes=2)
+        self.d._note_limit_evidence([ev], self.snap(p=0, s=16))
+        self.assertIsNone(self.d._active_limit())
+
+    def test_event_after_switch_is_still_applied(self):
+        self.d._identity_switch_at = self.now - timedelta(minutes=5)
+        ev = self.usage_event("usage_primary",
+                              self.now + timedelta(minutes=10))
+        ev.occurred_at = self.now - timedelta(minutes=1)
+        self.d._note_limit_evidence([ev], self.snap(p=99))
+        self.assertEqual(self.d._active_limit()[0], "primary")
+
+    def test_plan_change_clears_evidence_and_markers(self):
+        reset = self.now + timedelta(hours=4)
+        self.d._set_limit("primary", reset)
+        t = self.d.state.thread("t1")
+        t.tracked = True
+        t.last_kind = "usage_primary"
+        t.last_reset_at = reset.isoformat()
+        snap = self.snap(p=10, p_reset=reset)
+        snap.plan_type = "plus"
+        self.d._snapshot = snap
+        self.d.state.weekly_ratio_plan = "team"
+        self.d._track_weekly_ratio()
+        self.assertIsNone(self.d._active_limit())
+        self.assertIsNone(t.last_reset_at)
+        self.assertEqual(self.d.state.weekly_ratio_plan, "plus")
+
     def test_effective_snapshot_reports_empty_without_mutating_raw(self):
         reset = self.now + timedelta(minutes=15)
         raw = self.snap(p=99, p_reset=reset)
