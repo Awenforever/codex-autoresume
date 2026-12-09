@@ -337,14 +337,18 @@ pointerdown + forced refresh leaves the same node in place.
 ## 12. Account awareness (0.4.16)
 
 `auth.json` is the only quota source, and the usage API answers for the
-**access token's** workspace — a `chatgpt-account-id` header pointing at
-another workspace did not change the response in testing. Quota snapshots
-carry `chatgpt_account_id` / `chatgpt_plan_type` decoded from the access
-token (the ID token is only a fallback: it lags a workspace switch, on
-2026-12-09 by about eight hours, which mislabelled Business quota as the
-personal account and inverted the Other-account badges until 0.4.18). The
-log line records the identity, and a change of account logs
-`account_switch`. Either identity change
+**access token's** workspace by default. The `chatgpt-account-id` header
+selects among workspaces the token can access (2026-12-09: the same access
+token returned personal plus without the header and Business team with
+`chatgpt-account-id: 3f0e1b71`), so it must always be set from the same
+identity the panel reports. Quota snapshots carry `chatgpt_account_id` /
+`chatgpt_plan_type` decoded from the access token; the ID token is only a
+fallback because it lags a workspace switch — on 2026-12-09 by about eight
+hours (12:39 switch, id_token caught up at 20:54), during which the guard
+sent the stale personal header and showed Business quota (100%/78%) while
+the active personal workspace was at 24%/51%, and the Other-account badges
+were inverted. Fixed in 0.4.18. The log line records the identity, and a
+change of account logs `account_switch`. Either identity change
 (account or plan) clears the old global limit evidence and the per-thread
 reset markers, and ignores still-live interruptions recorded before it —
 0.4.17 tightening after a 5h rollover at 11:58 was re-attributed to the
