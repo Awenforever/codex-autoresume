@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 import urllib.error
 from unittest import mock
@@ -204,6 +205,32 @@ class HttpGetTest(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):
                     mod._http_get("https://e.test/a", "text/plain", 3)
         self.assertEqual(len(calls), 1)
+
+    def test_ambient_env_proxy_is_ignored_without_wininet(self):
+        handlers = []
+
+        class _Opener:
+            def open(self, req, timeout=0):
+                return _Resp("ok")
+
+        def _build(*h):
+            handlers.extend(h)
+            return _Opener()
+
+        env = {"HTTPS_PROXY": "http://127.0.0.1:7897",
+               "HTTP_PROXY": "http://127.0.0.1:7897"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch.object(mod.urllib.request, "build_opener",
+                                   side_effect=_build):
+                with mock.patch(
+                        "codex_autoresume.ratelimits._wininet_proxy",
+                        return_value=None):
+                    out = mod._http_get("https://e.test/a", "text/plain", 3)
+        self.assertEqual(out, "ok")
+        ph = [h for h in handlers
+              if isinstance(h, mod.urllib.request.ProxyHandler)]
+        self.assertEqual(len(ph), 1)
+        self.assertEqual(ph[0].proxies, {})
 
 
 class CodexResetFeedTest(unittest.TestCase):

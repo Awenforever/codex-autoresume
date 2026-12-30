@@ -186,6 +186,11 @@ def _http_get(url: str, accept: str, timeout: float,
     When the system proxy refuses the connection (the proxy app is not
     running, or has not finished starting at logon), retry once without it:
     a stale WinINET proxy must not hide releases or the news feeds.
+
+    Ambient HTTP(S)_PROXY / NO_PROXY environment variables are ignored: a
+    long-lived daemon inherits the logon environment, which can point at a
+    local proxy that stopped listening long ago. Only the live WinINET
+    setting decides whether a proxy is used (same rule as quota HTTP).
     """
     req = urllib.request.Request(
         url, headers={"User-Agent": UA, "Accept": accept})
@@ -201,7 +206,8 @@ def _http_get(url: str, accept: str, timeout: float,
     except Exception:
         proxy = None
     if not proxy:
-        return _fetch(urllib.request.build_opener())
+        return _fetch(urllib.request.build_opener(
+            urllib.request.ProxyHandler({})))
     try:
         return _fetch(urllib.request.build_opener(
             urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
@@ -210,11 +216,8 @@ def _http_get(url: str, accept: str, timeout: float,
     except urllib.error.URLError as e:
         log.warning("system proxy %s failed (%s); retrying directly",
                     proxy, e)
-        try:
-            return _fetch(urllib.request.build_opener(
-                urllib.request.ProxyHandler({})))
-        except Exception:
-            raise e
+        return _fetch(urllib.request.build_opener(
+            urllib.request.ProxyHandler({})))
 
 
 def parse_full_utc(text: str) -> datetime | None:

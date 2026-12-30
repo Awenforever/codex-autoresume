@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -11,6 +12,8 @@ from typing import Any
 
 STATE_VERSION = 1
 LOCK_STALE_SEC = 600
+
+log = logging.getLogger(__name__)
 
 
 class StateError(Exception):
@@ -208,53 +211,95 @@ class WatcherState:
             self.seen_sources = set(sorted(self.seen_sources)[-keep:])
 
 
-def load_state(state_path: str) -> WatcherState:
+def _parse_state_file(src_path: str, state_path: str) -> WatcherState:
     st = WatcherState(state_path=state_path)
-    if os.path.exists(state_path):
-        try:
-            with open(state_path, encoding="utf-8") as f:
-                raw = json.load(f)
-            if raw.get("version", STATE_VERSION) != STATE_VERSION:
-                raise StateError("state version mismatch: %r" % raw.get("version"))
-            stats_reset_at = raw.get("stats_reset_at")
-            for tid, t in raw.get("threads", {}).items():
-                ts = ThreadState(**{k: v for k, v in t.items()
-                                    if k in ThreadState.__dataclass_fields__})
-                if not ts.success_resumes and not stats_reset_at:
-                    # migrate older state (no counter yet): derive successes
-                    # from the recorded history
-                    ts.success_resumes = sum(
-                        1 for h in ts.history if h.get("ok") is True)
-                st.threads[tid] = ts
-            st.seen_sources = set(raw.get("seen_sources", []))
-            st.turns_watermark = int(raw.get("turns_watermark", 0))
-            st.global_resume_count_today = int(raw.get("global_resume_count_today", 0))
-            st.global_resume_day = raw.get("global_resume_day", "")
-            st.paused = bool(raw.get("paused", False))
-            st.credit_events = list(raw.get("credit_events", []))[-20:]
-            st.reset_events = list(raw.get("reset_events", []))[-20:]
-            st.news_log = list(raw.get("news_log", []))[-200:]
-            st.event_log = list(raw.get("event_log", []))[-400:]
-            st.prev_primary_pct = raw.get("prev_primary_pct")
-            st.prev_secondary_pct = raw.get("prev_secondary_pct")
-            st.secondary_exhausted_at = raw.get("secondary_exhausted_at")
-            st.stats_reset_at = stats_reset_at
-            st.last_weekly_eta = raw.get("last_weekly_eta")
-            st.weekly_ratio_plan = raw.get("weekly_ratio_plan")
-            st.weekly_ratio_windows = list(
-                raw.get("weekly_ratio_windows", []))[-40:]
-            st.weekly_ratio_b = raw.get("weekly_ratio_b")
-            st.weekly_ratio_p0 = raw.get("weekly_ratio_p0")
-            st.weekly_ratio_s0 = raw.get("weekly_ratio_s0")
-            st.weekly_ratio_p1 = raw.get("weekly_ratio_p1")
-            st.weekly_ratio_s1 = raw.get("weekly_ratio_s1")
-            st.limit_until_iso = raw.get("limit_until_iso")
-            st.limit_window = raw.get("limit_window")
-            st.reset_card_key = raw.get("reset_card_key")
-            st.reset_card_key_window = raw.get("reset_card_key_window")
-        except (ValueError, TypeError) as e:
-            raise StateError("corrupt state file %s: %s" % (state_path, e)) from e
+    with open(src_path, encoding="utf-8") as f:
+        raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise StateError("state root is not an object")
+    if raw.get("version", STATE_VERSION) != STATE_VERSION:
+        raise StateError("state version mismatch: %r" % raw.get("version"))
+    stats_reset_at = raw.get("stats_reset_at")
+    for tid, t in raw.get("threads", {}).items():
+        ts = ThreadState(**{k: v for k, v in t.items()
+                            if k in ThreadState.__dataclass_fields__})
+        if not ts.success_resumes and not stats_reset_at:
+            # migrate older state (no counter yet): derive successes
+            # from the recorded history
+            ts.success_resumes = sum(
+                1 for h in ts.history if h.get("ok") is True)
+        st.threads[tid] = ts
+    st.seen_sources = set(raw.get("seen_sources", []))
+    st.turns_watermark = int(raw.get("turns_watermark", 0))
+    st.global_resume_count_today = int(raw.get("global_resume_count_today", 0))
+    st.global_resume_day = raw.get("global_resume_day", "")
+    st.paused = bool(raw.get("paused", False))
+    st.credit_events = list(raw.get("credit_events", []))[-20:]
+    st.reset_events = list(raw.get("reset_events", []))[-20:]
+    st.news_log = list(raw.get("news_log", []))[-200:]
+    st.event_log = list(raw.get("event_log", []))[-400:]
+    st.prev_primary_pct = raw.get("prev_primary_pct")
+    st.prev_secondary_pct = raw.get("prev_secondary_pct")
+    st.secondary_exhausted_at = raw.get("secondary_exhausted_at")
+    st.stats_reset_at = stats_reset_at
+    st.last_weekly_eta = raw.get("last_weekly_eta")
+    st.weekly_ratio_plan = raw.get("weekly_ratio_plan")
+    st.weekly_ratio_windows = list(
+        raw.get("weekly_ratio_windows", []))[-40:]
+    st.weekly_ratio_b = raw.get("weekly_ratio_b")
+    st.weekly_ratio_p0 = raw.get("weekly_ratio_p0")
+    st.weekly_ratio_s0 = raw.get("weekly_ratio_s0")
+    st.weekly_ratio_p1 = raw.get("weekly_ratio_p1")
+    st.weekly_ratio_s1 = raw.get("weekly_ratio_s1")
+    st.limit_until_iso = raw.get("limit_until_iso")
+    st.limit_window = raw.get("limit_window")
+    st.reset_card_key = raw.get("reset_card_key")
+    st.reset_card_key_window = raw.get("reset_card_key_window")
     return st
+
+
+def _quarantine_state_file(path: str) -> str | None:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = "%s.corrupt-%s" % (path, stamp)
+    n = 1
+    while os.path.exists(target):
+        n += 1
+        target = "%s.corrupt-%s-%d" % (path, stamp, n)
+    try:
+        os.replace(path, target)
+        return target
+    except OSError:
+        log.exception("could not quarantine corrupt state file %s", path)
+        return None
+
+
+def load_state(state_path: str) -> WatcherState:
+    bak_path = state_path + ".bak"
+    primary_existed = os.path.exists(state_path)
+    if primary_existed:
+        try:
+            return _parse_state_file(state_path, state_path)
+        except (ValueError, TypeError, KeyError, AttributeError, OSError,
+                StateError) as e:
+            moved = _quarantine_state_file(state_path)
+            log.warning("state file %s is corrupt (%s); quarantined to %s",
+                        state_path, e, moved or "<failed>")
+    if os.path.exists(bak_path):
+        try:
+            st = _parse_state_file(bak_path, state_path)
+            log.warning("recovered watcher state from backup %s", bak_path)
+            return st
+        except (ValueError, TypeError, KeyError, AttributeError, OSError,
+                StateError) as e:
+            moved = _quarantine_state_file(bak_path)
+            log.error("state backup %s is corrupt (%s); quarantined to %s; "
+                      "starting with empty state", bak_path, e,
+                      moved or "<failed>")
+            return WatcherState(state_path=state_path)
+    if primary_existed:
+        log.error("starting with empty watcher state: %s is unusable and "
+                  "no backup exists", state_path)
+    return WatcherState(state_path=state_path)
 
 
 # resume worker threads and the main loop save concurrently; a shared tmp
@@ -266,6 +311,29 @@ _SAVE_LOCK = threading.Lock()
 def save_state(st: WatcherState) -> None:
     with _SAVE_LOCK:
         _save_state_locked(st)
+
+
+def _fsync_dir(dir_path: str) -> None:
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(dir_path or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _state_file_ok(path: str) -> bool:
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+        return (isinstance(raw, dict)
+                and raw.get("version", STATE_VERSION) == STATE_VERSION)
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def _save_state_locked(st: WatcherState) -> None:
@@ -303,7 +371,18 @@ def _save_state_locked(st: WatcherState) -> None:
     tmp = st.state_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    bak = st.state_path + ".bak"
+    # keep the last known-good state as .bak; never rotate a corrupt primary
+    # over a good backup
+    if os.path.exists(st.state_path) and _state_file_ok(st.state_path):
+        try:
+            os.replace(st.state_path, bak)
+        except OSError:
+            log.exception("could not rotate state backup %s", bak)
     os.replace(tmp, st.state_path)
+    _fsync_dir(os.path.dirname(st.state_path))
 
 
 class InstanceLock:

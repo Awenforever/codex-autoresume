@@ -356,3 +356,31 @@ fresh window and pinned the panel at 100% until 16:58. The panel shows the quota
 "Usage" and marks threads whose `creator_account_id` differs from the
 account the guard reads as **Other account**. Reset credits are never spent
 on a thread created by another account.
+
+
+## 13. Durable state and stale proxy environment (0.4.19)
+
+On 2026-12-18 a power loss left `state.json` as 56,406 zero bytes: `save_state`
+wrote a temp file and `os.replace`d it without `flush`/`os.fsync`, and there
+was no backup. On the next logon the daemon called `load_state`, got a
+`StateError`, and its `finally` block logged `final state save failed`
+(`self.state` was still `None`) and then raised `UnboundLocalError` on
+`if control:` because `control` was only assigned inside the `try` after
+`load_state` — pythonw has no stderr, so the process simply vanished until
+the state was rebuilt by hand. 0.4.19 makes saves durable and self-healing:
+`save_state` flushes and fsyncs the temp file before replacing `state.json`,
+keeps the last known-good file as `state.json.bak` (a corrupt primary is
+never rotated over a good backup), and `load_state` falls back to `.bak`,
+quarantining bad files as `state.json.corrupt-<timestamp>` and starting from
+an empty state when both copies are unusable. `run()` initializes `control`
+before the `try` and guards both `self.state` and `control` in `finally`.
+
+The same release fixes stale proxy environments: a daemon started at logon
+inherited `HTTP_PROXY`/`HTTPS_PROXY=http://127.0.0.1:7897`; when that local
+proxy later stopped listening, every news fetch and update check built a
+default opener from those environment variables and failed with WinError
+10061, while quota HTTP (which already passed an explicit empty
+`ProxyHandler`) kept working. `_http_get` now always builds an explicit
+`ProxyHandler` — the WinINET setting when enabled, otherwise `{}` — ignoring
+ambient proxy environment variables, and lets a failed direct retry surface
+its own error instead of the stale proxy's error.

@@ -150,6 +150,7 @@ class Daemon:
             return 3
         log.info("codex-autoresume %s starting (codex=%s home=%s)",
                  __version__, self.codex_bin, self.codex_home)
+        control = None
         try:
             self.state = load_state(self.state_path)
             self._prune_event_log()
@@ -162,7 +163,6 @@ class Daemon:
             self._refresh_codex_view_once()
             threading.Thread(target=self._refresh_codex_view_loop,
                              name="cxr-codex-view", daemon=True).start()
-            control = None
             if self.cfg["control_api"]["enabled"]:
                 from .control import ControlApi
                 control = ControlApi(self)
@@ -213,11 +213,12 @@ class Daemon:
         except KeyboardInterrupt:
             log.info("interrupted; shutting down")
         finally:
-            try:
-                save_state(self.state)
-            except Exception:
-                log.exception("final state save failed")
-            if control:
+            if self.state is not None:
+                try:
+                    save_state(self.state)
+                except Exception:
+                    log.exception("final state save failed")
+            if control is not None:
                 control.stop()
             lock.release()
             self._resume_pool.shutdown(wait=False)
