@@ -53,6 +53,44 @@ class TestEventLog(unittest.TestCase):
         self.assertEqual(st.event_log[-1]["kind"], "y")
 
 
+class TestNewsSourceHealth(unittest.TestCase):
+    @staticmethod
+    def _ann(cr_ok=True, wr_ok=False, op_ok=False):
+        def s(ok, err):
+            return {"ok": ok, "posts": 15 if ok else 0,
+                    "error": None if ok else err}
+        return {"sources": {
+            "codex-reset": s(cr_ok, "HTTP Error 500"),
+            "willreset": s(wr_ok, "HTTP Error 502: Bad Gateway"),
+            "opentherank": s(op_ok, "unreachable"),
+        }}
+
+    def test_first_observation_seeds_and_flags_degraded(self):
+        d = _daemon()
+        d._track_news_sources(self._ann(cr_ok=True, wr_ok=False, op_ok=False))
+        st = load_state(d.state.state_path)
+        self.assertTrue(st.news_source_health["codex-reset"]["ok"])
+        self.assertFalse(st.news_source_health["willreset"]["ok"])
+        self.assertEqual([e["kind"] for e in st.event_log],
+                         ["news_source_degraded"])
+
+    def test_transitions_are_logged_without_duplicates(self):
+        d = _daemon()
+        d._track_news_sources(self._ann(cr_ok=True, wr_ok=True, op_ok=False))
+        self.assertEqual(d.state.event_log, [])
+        d._track_news_sources(self._ann(cr_ok=True, wr_ok=False, op_ok=False))
+        kinds = [e["kind"] for e in d.state.event_log]
+        self.assertIn("news_source_down", kinds)
+        self.assertIn("news_source_degraded", kinds)
+        n = len(d.state.event_log)
+        d._track_news_sources(self._ann(cr_ok=True, wr_ok=False, op_ok=False))
+        self.assertEqual(len(d.state.event_log), n)
+        d._track_news_sources(self._ann(cr_ok=True, wr_ok=True, op_ok=False))
+        kinds = [e["kind"] for e in d.state.event_log]
+        self.assertIn("news_source_up", kinds)
+        self.assertIn("news_source_recovered", kinds)
+
+
 class TestQuotaEvents(unittest.TestCase):
     def test_exhaustion_and_reset_are_logged(self):
         d = _daemon()

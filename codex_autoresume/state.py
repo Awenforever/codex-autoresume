@@ -12,6 +12,8 @@ from typing import Any
 
 STATE_VERSION = 1
 LOCK_STALE_SEC = 600
+SNAPSHOT_DIR = "snapshots"
+SNAPSHOT_KEEP = 14
 
 log = logging.getLogger(__name__)
 
@@ -154,6 +156,9 @@ class WatcherState:
     # resumes. Each entry carries zh/en text so the bilingual panel can pick
     # one without duplicating templates in JS.
     event_log: list[dict[str, Any]] = field(default_factory=list)
+    # per-source news feed health from the last sync ({name: {ok, error}})
+    # so transitions (down/up/degraded) are logged once in the event log
+    news_source_health: dict[str, dict[str, Any]] = field(default_factory=dict)
     # last observed quota percentages, persisted so a daemon restart cannot
     # blind the rollover detector to a reset that happened across it
     prev_primary_pct: int | None = None
@@ -238,6 +243,7 @@ def _parse_state_file(src_path: str, state_path: str) -> WatcherState:
     st.reset_events = list(raw.get("reset_events", []))[-20:]
     st.news_log = list(raw.get("news_log", []))[-200:]
     st.event_log = list(raw.get("event_log", []))[-400:]
+    st.news_source_health = dict(raw.get("news_source_health") or {})
     st.prev_primary_pct = raw.get("prev_primary_pct")
     st.prev_secondary_pct = raw.get("prev_secondary_pct")
     st.secondary_exhausted_at = raw.get("secondary_exhausted_at")
@@ -351,6 +357,7 @@ def _save_state_locked(st: WatcherState) -> None:
         "reset_events": st.reset_events,
         "news_log": st.news_log,
         "event_log": st.event_log,
+        "news_source_health": st.news_source_health,
         "prev_primary_pct": st.prev_primary_pct,
         "prev_secondary_pct": st.prev_secondary_pct,
         "secondary_exhausted_at": st.secondary_exhausted_at,
@@ -383,6 +390,39 @@ def _save_state_locked(st: WatcherState) -> None:
             log.exception("could not rotate state backup %s", bak)
     os.replace(tmp, st.state_path)
     _fsync_dir(os.path.dirname(st.state_path))
+    _maybe_snapshot(st.state_path)
+
+
+def _maybe_snapshot(state_path: str) -> None:
+    """Keep one durable state snapshot per calendar day (latest 14)."""
+    snap_dir = os.path.join(os.path.dirname(state_path), SNAPSHOT_DIR)
+    target = os.path.join(snap_dir, "state-%s.json" % time.strftime("%Y%m%d"))
+    if os.path.exists(target):
+        return
+    try:
+        os.makedirs(snap_dir, exist_ok=True)
+        tmp = target + ".tmp"
+        with open(state_path, "rb") as src, open(tmp, "wb") as dst:
+            dst.write(src.read())
+            dst.flush()
+            os.fsync(dst.fileno())
+        os.replace(tmp, target)
+        _prune_snapshots(snap_dir)
+    except OSError:
+        log.exception("daily state snapshot failed (%s)", target)
+
+
+def _prune_snapshots(snap_dir: str) -> None:
+    try:
+        names = sorted(n for n in os.listdir(snap_dir)
+                       if n.startswith("state-") and n.endswith(".json"))
+    except OSError:
+        return
+    for name in names[:-SNAPSHOT_KEEP]:
+        try:
+            os.remove(os.path.join(snap_dir, name))
+        except OSError:
+            pass
 
 
 class InstanceLock:

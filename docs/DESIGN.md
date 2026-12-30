@@ -384,3 +384,29 @@ default opener from those environment variables and failed with WinError
 `ProxyHandler` — the WinINET setting when enabled, otherwise `{}` — ignoring
 ambient proxy environment variables, and lets a failed direct retry surface
 its own error instead of the stale proxy's error.
+
+## 14. News source health, daily snapshots and the Windows watchdog (0.4.20)
+
+The news feed now relies on a single reachable source in practice:
+opentherank.com sits behind a Cloudflare JS challenge (403 `Cf-Mitigated:
+challenge`) and willreset.com returned 502 on 2026-12-30, so only
+codex-reset.com/api/feed works. The daemon therefore tracks per-source
+health across syncs in `news_source_health` and writes bilingual 7-day
+event-log rows when a source goes down or recovers and when the feed drops
+to one reachable source (again when it recovers). `_track_news_sources`
+seeds silently on first observation unless fewer than two sources work.
+
+`save_state` now also keeps one durable snapshot per calendar day under
+`<state_dir>/snapshots/state-YYYYMMDD.json` (temp file flushed and fsynced,
+latest 14 kept); manually named `pre-upgrade-*.json` snapshots are never
+pruned. Together with `state.json.bak` this gives both a last-known-good
+copy and point-in-time history.
+
+Windows Task Scheduler's RestartOnFailure did not relaunch a task whose
+action exited with code 1 in a controlled probe (one run in 135 s), so the
+installer registers a separate `codex-autoresume-watchdog` task alongside
+the logon task: at logon and every 2 minutes it runs `codex-autoresume
+watchdog`, which probes http://127.0.0.1:8765/api/status, skips when the
+daemon lock still names a live PID, and otherwise starts the main task via
+Start-ScheduledTask (logged to `watchdog.log`). Existing installs pick the
+watchdog up through the daemon startup runner-repair thread.

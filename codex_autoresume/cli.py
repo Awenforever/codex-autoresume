@@ -55,6 +55,17 @@ def cmd_daemon(args) -> int:
                        verbose=getattr(args, "verbose", False))
 
 
+def cmd_watchdog(args) -> int:
+    cfg = _load(args)
+    state_dir = _state_dir_from(args, cfg)
+    from .watchdog import check
+    if check(cfg, state_dir) == "start_failed":
+        print("watchdog: could not start the daemon / 无法拉起守护进程",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_status(args) -> int:
     cfg = _load(args)
     state_dir = _state_dir_from(args, cfg)
@@ -424,6 +435,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     doc = sub.add_parser("doctor", help="environment self-check / 环境自检", parents=[common])
     doc.set_defaults(fn=cmd_doctor)
+
+    wd = sub.add_parser("watchdog", help="restart the daemon if it is stopped / 守护进程退出时尝试拉起", parents=[common])
+    wd.set_defaults(fn=cmd_watchdog)
     return p
 
 

@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -176,6 +177,42 @@ class StateDurabilityTest(unittest.TestCase):
         save_state(st)
         self.assertEqual(load_state(path + ".bak").turns_watermark, 7)
         self.assertEqual(load_state(path).turns_watermark, 9)
+
+    def test_daily_snapshot_is_kept_and_pruned(self):
+        d, path = self._new("cxr-snap-")
+        st = WatcherState(state_path=path)
+        st.turns_watermark = 31
+        save_state(st)
+        snap_dir = os.path.join(d, "snapshots")
+        today = os.path.join(snap_dir, "state-%s.json" % time.strftime("%Y%m%d"))
+        self.assertTrue(os.path.exists(today))
+        self.assertEqual(load_state(today).turns_watermark, 31)
+        os.makedirs(snap_dir, exist_ok=True)
+        for i in range(1, 21):
+            with open(os.path.join(snap_dir, "state-202001%02d.json" % i),
+                      "w", encoding="utf-8") as f:
+                f.write("{}")
+        with mock.patch("codex_autoresume.state.time.strftime",
+                        return_value="20261231"):
+            save_state(st)
+        names = sorted(n for n in os.listdir(snap_dir)
+                       if n.startswith("state-") and n.endswith(".json"))
+        self.assertEqual(len(names), 14, names)
+        self.assertIn("state-20261231.json", names)
+        self.assertIn("state-20200120.json", names)
+        self.assertNotIn("state-20200101.json", names)
+
+    def test_news_source_health_roundtrips(self):
+        d, path = self._new("cxr-health-")
+        st = WatcherState(state_path=path)
+        st.news_source_health = {
+            "codex-reset": {"ok": True, "error": ""},
+            "willreset": {"ok": False, "error": "HTTP Error 502"},
+        }
+        save_state(st)
+        got = load_state(path).news_source_health
+        self.assertEqual(got["codex-reset"], {"ok": True, "error": ""})
+        self.assertEqual(got["willreset"]["error"], "HTTP Error 502")
 
 
 class DaemonRunGuardTest(unittest.TestCase):

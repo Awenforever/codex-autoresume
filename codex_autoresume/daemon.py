@@ -139,6 +139,18 @@ class Daemon:
                             "install` from an elevated terminal", detail)
             else:
                 log.debug("no Windows logon task to repair (%s)", detail)
+            if os.name == "nt":
+                from .installer import ensure_watchdog_task_detail
+                wd_state, wd_detail = ensure_watchdog_task_detail(
+                    self.state_dir)
+                wd_detail = " ".join((wd_detail or "").split())[:300]
+                if wd_state is True:
+                    if wd_detail:
+                        log.info("Windows watchdog task ensured (%s)",
+                                 wd_detail)
+                elif wd_state is False:
+                    log.warning("could not ensure the Windows watchdog task "
+                                "(%s)", wd_detail)
         except Exception:
             log.debug("runner execution cap check failed", exc_info=True)
 
@@ -1137,6 +1149,7 @@ class Daemon:
         if ann.get("latest_reset"):
             log.info("reset tracker: latest=%s landing=%s",
                      ann.get("latest_reset"), ann.get("landing"))
+        self._track_news_sources(ann)
         return ann
 
     # ------------------------------------------------------------- updates
@@ -1723,6 +1736,69 @@ class Daemon:
         else:
             eff.secondary.used_percent = 100
         return eff
+
+    def _track_news_sources(self, ann: dict | None) -> None:
+        """Log news source health transitions into the 7-day event log."""
+        srcs = ann.get("sources") if isinstance(ann, dict) else None
+        if not isinstance(srcs, dict) or not srcs or self.state is None:
+            return
+        names = sorted(srcs.keys())
+        cur: dict[str, dict] = {}
+        for name in names:
+            info = srcs.get(name) or {}
+            ok = bool(info.get("ok"))
+            cur[name] = {
+                "ok": ok,
+                "error": "" if ok else str(info.get("error") or "failed")[:120],
+            }
+        st = self.state
+        prev = (st.news_source_health
+                if isinstance(st.news_source_health, dict) else {})
+        ok_prev = sum(1 for v in prev.values()
+                      if isinstance(v, dict) and v.get("ok"))
+        ok_now = sum(1 for v in cur.values() if v["ok"])
+        total = len(names)
+        if prev:
+            for name in names:
+                was = prev.get(name)
+                if not isinstance(was, dict):
+                    continue
+                if bool(was.get("ok")) != cur[name]["ok"]:
+                    if cur[name]["ok"]:
+                        self._log_event("news_source_up",
+                                        "资讯源恢复：%s" % name,
+                                        "News source recovered: %s" % name)
+                    else:
+                        self._log_event(
+                            "news_source_down",
+                            "资讯源异常：%s（%s）" % (name, cur[name]["error"]),
+                            "News source down: %s (%s)"
+                            % (name, cur[name]["error"]))
+            if (ok_prev <= 1) != (ok_now <= 1):
+                if ok_now <= 1:
+                    msg = "%d/%d" % (ok_now, total)
+                    self._log_event("news_source_degraded",
+                                    "资讯源仅剩 %s 可用" % msg,
+                                    "News sources degraded: only %s reachable"
+                                    % msg)
+                    log.warning("news sources degraded: only %d/%d reachable",
+                                ok_now, total)
+                else:
+                    msg = "%d/%d" % (ok_now, total)
+                    self._log_event("news_source_recovered",
+                                    "资讯源恢复至 %s 可用" % msg,
+                                    "News sources recovered: %s reachable"
+                                    % msg)
+        elif ok_now <= 1:
+            msg = "%d/%d" % (ok_now, total)
+            self._log_event("news_source_degraded",
+                            "资讯源仅剩 %s 可用" % msg,
+                            "News sources degraded: only %s reachable" % msg)
+            log.warning("news sources degraded: only %d/%d reachable",
+                        ok_now, total)
+        if cur != prev:
+            st.news_source_health = cur
+            save_state(st)
 
     def _log_announcement(self, ann: dict | None) -> None:
         """Maintain a rolling 48h window over the merged timelines.

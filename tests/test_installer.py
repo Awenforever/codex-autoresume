@@ -105,6 +105,75 @@ class RegisterTaskTest(unittest.TestCase):
         self.assertIn("no powershell", detail)
 
 
+class WatchdogTaskTest(unittest.TestCase):
+    def test_script_registers_repeating_watchdog_task(self):
+        script = installer._WATCHDOG_TASK_PS % (
+            "'pythonw.exe'", "'\"C:/state/watchdog_launcher.py\"'",
+            installer.WATCHDOG_TASK_NAME, installer.WATCHDOG_TASK_NAME)
+        self.assertIn("Register-ScheduledTask", script)
+        self.assertIn("-RepetitionInterval (New-TimeSpan -Minutes 2)", script)
+        self.assertIn("-AtLogOn", script)
+        self.assertIn(installer.WATCHDOG_TASK_NAME, script)
+
+    def test_register_ok_and_failure(self):
+        with mock.patch.object(installer, "_powershell",
+                               return_value=_cp("OK\n")):
+            self.assertEqual(installer._register_watchdog_nt(
+                "pythonw.exe", Path("C:/state/watchdog_launcher.py")),
+                (True, ""))
+        with mock.patch.object(installer, "_powershell",
+                               return_value=_cp("FAIL: denied\n")):
+            ok, detail = installer._register_watchdog_nt(
+                "pythonw.exe", Path("C:/state/watchdog_launcher.py"))
+        self.assertIs(ok, False)
+        self.assertIn("denied", detail)
+
+    def test_ensure_registers_only_when_absent_on_canonical(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("codex_autoresume.installer.os.name", "nt"), \
+                mock.patch("codex_autoresume.config.default_state_dir",
+                           return_value=d), \
+                mock.patch.object(installer, "_powershell",
+                                  return_value=_cp("ABSENT\n")), \
+                mock.patch.object(installer, "_pythonw",
+                                  return_value="pythonw.exe"), \
+                mock.patch.object(
+                    installer, "_write_watchdog_launcher",
+                    return_value=d + "/watchdog_launcher.py"), \
+                mock.patch.object(installer, "_register_watchdog_nt",
+                                  return_value=(True, "")) as reg:
+            state, detail = installer.ensure_watchdog_task_detail(d)
+        self.assertIs(state, True)
+        self.assertEqual(detail, "registered")
+        reg.assert_called_once()
+
+    def test_ensure_existing_task_is_noop(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("codex_autoresume.installer.os.name", "nt"), \
+                mock.patch("codex_autoresume.config.default_state_dir",
+                           return_value=d), \
+                mock.patch.object(
+                    installer, "_powershell",
+                    return_value=_cp(installer.WATCHDOG_TASK_NAME + "\n")), \
+                mock.patch.object(installer, "_register_watchdog_nt") as reg:
+            state, detail = installer.ensure_watchdog_task_detail(d)
+        self.assertIs(state, True)
+        self.assertEqual(detail, "")
+        reg.assert_not_called()
+
+    def test_ensure_skips_sandbox_instance(self):
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as other, \
+                mock.patch("codex_autoresume.installer.os.name", "nt"), \
+                mock.patch("codex_autoresume.config.default_state_dir",
+                           return_value=other), \
+                mock.patch.object(installer, "_powershell") as ps:
+            state, detail = installer.ensure_watchdog_task_detail(d)
+        self.assertIsNone(state)
+        self.assertEqual(detail, "not the canonical instance")
+        ps.assert_not_called()
+
+
 class RepairGateTest(unittest.TestCase):
     def test_canonical_instance_repairs(self):
         with tempfile.TemporaryDirectory() as d, \
@@ -166,6 +235,11 @@ class WindowsInstallTest(unittest.TestCase):
                                   return_value=register) as reg, \
                 mock.patch.object(installer, "ensure_task_unlimited",
                                   return_value=uncap) as ensure, \
+                mock.patch.object(
+                    installer, "_write_watchdog_launcher",
+                    return_value=Path(self.sd) / "watchdog_launcher.py"), \
+                mock.patch.object(installer, "_register_watchdog_nt",
+                                  return_value=(True, "")) as wreg, \
                 mock.patch("codex_autoresume.installer.subprocess.run",
                            side_effect=fake_run):
             msg = installer._install_windows(self.sd)
@@ -175,6 +249,7 @@ class WindowsInstallTest(unittest.TestCase):
         msg, calls, detached, lnk, rm, reg, ensure = self._install(
             register=(True, ""))
         self.assertIn("no execution limit", msg)
+        self.assertIn("watchdog task", msg)
         self.assertIn(["schtasks", "/Run", "/TN", installer.TASK_NAME], calls)
         self.assertFalse([c for c in calls if c[:2] == ["schtasks", "/Create"]])
         detached.assert_not_called()

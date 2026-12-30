@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 TASK_NAME = "codex-autoresume"
+WATCHDOG_TASK_NAME = "codex-autoresume-watchdog"
 PLIST_ID = "com.codex-autoresume"
 
 
@@ -97,6 +98,35 @@ _CREATE_TASK_PS = (
     "if ($now -eq 'PT0S' -or -not $now) {'OK'} "
     "else {'FAIL: registered cap ' + $now}"
     "} catch {'FAIL: ' + $_.Exception.Message}"
+)
+# Task Scheduler's RestartOnFailure was tested on 2026-12-30 and did not
+# relaunch a task whose action exited with code 1 (one run in 135s), so the
+# Windows runner gets a separate lightweight watchdog task every 2 minutes.
+_WATCHDOG_TASK_PS = (
+    "$ErrorActionPreference='Stop';"
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+    "try {"
+    "$u=[Security.Principal.WindowsIdentity]::GetCurrent().Name;"
+    "$a=New-ScheduledTaskAction -Execute %s -Argument %s;"
+    "$t1=New-ScheduledTaskTrigger -AtLogOn -User $u;"
+    "$t2=New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) "
+    "-RepetitionInterval (New-TimeSpan -Minutes 2) "
+    "-RepetitionDuration (New-TimeSpan -Days 3650);"
+    "$p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive "
+    "-RunLevel Limited;"
+    "$s=New-ScheduledTaskSettingsSet "
+    "-ExecutionTimeLimit ([TimeSpan]::Zero) "
+    "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+    "-StartWhenAvailable -MultipleInstances IgnoreNew;"
+    "Register-ScheduledTask -TaskName '%s' -Action $a -Trigger @($t1, $t2) "
+    "-Principal $p -Settings $s -Force | Out-Null;"
+    "if (Get-ScheduledTask -TaskName '%s' -ErrorAction Stop) {'OK'} "
+    "else {'FAIL: watchdog task not found'}"
+    "} catch {'FAIL: ' + $_.Exception.Message}"
+)
+_WATCHDOG_TASK_READ_PS = (
+    "try {(Get-ScheduledTask -TaskName '%s' -ErrorAction Stop).TaskName} "
+    "catch {'ABSENT'}"
 )
 _TASK_LIMIT_PS = (
     "$ErrorActionPreference='Stop';"
@@ -188,6 +218,81 @@ def _ensure_task_unlimited_nt_detail() -> tuple[bool | None, str]:
     return False, _result_detail(r) or "no output from powershell"
 
 
+def _write_watchdog_launcher(state_dir: str) -> Path:
+    root = _repo_root()
+    launcher = Path(state_dir) / "watchdog_launcher.py"
+    argv_extra = ""
+    if os.path.abspath(state_dir) != os.path.abspath(
+            os.path.join(os.path.expanduser("~"), ".codex-autoresume")):
+        argv_extra = "\nsys.argv += ['--state-dir', %r]" % state_dir
+    if root is None:
+        body = ("from codex_autoresume.cli import main\n"
+                "import sys\n"
+                "sys.argv = ['codex-autoresume', 'watchdog']\n"
+                "%s\n"
+                "raise SystemExit(main())\n" % argv_extra)
+    else:
+        body = ("import sys\n"
+                "sys.path.insert(0, %r)\n"
+                "from codex_autoresume.cli import main\n"
+                "sys.argv = ['codex-autoresume', 'watchdog']\n"
+                "%s\n"
+                "raise SystemExit(main())\n" % (root, argv_extra))
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(body, encoding="utf-8")
+    return launcher
+
+
+def _register_watchdog_nt(pythonw: str, launcher: str | Path
+                          ) -> tuple[bool, str]:
+    script = _WATCHDOG_TASK_PS % (
+        _ps_quote(pythonw),
+        _ps_quote('"%s"' % launcher),
+        WATCHDOG_TASK_NAME, WATCHDOG_TASK_NAME,
+    )
+    try:
+        r = _powershell(script)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, _one_line("powershell failed: %s" % e)
+    if _last_line(r.stdout) == "OK":
+        return True, ""
+    return False, _result_detail(r) or "no output from powershell"
+
+
+def ensure_watchdog_task_detail(state_dir: str) -> tuple[bool | None, str]:
+    """Register the watchdog task when missing (canonical instance only)."""
+    if os.name != "nt":
+        return None, "not Windows"
+    from .config import default_state_dir
+    try:
+        canonical = (os.path.abspath(state_dir)
+                     == os.path.abspath(default_state_dir()))
+    except OSError as e:
+        return None, _one_line("state dir check failed: %s" % e)
+    if not canonical:
+        return None, "not the canonical instance"
+    try:
+        r = _powershell(_WATCHDOG_TASK_READ_PS % WATCHDOG_TASK_NAME,
+                        timeout=15.0)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, _one_line("powershell failed: %s" % e)
+    token = _last_line(r.stdout)
+    if token == WATCHDOG_TASK_NAME:
+        return True, ""
+    if token != "ABSENT":
+        return False, _result_detail(r) or "no output from powershell"
+    try:
+        launcher = _write_watchdog_launcher(state_dir)
+    except OSError as e:
+        return False, _one_line("watchdog launcher failed: %s" % e)
+    ok, detail = _register_watchdog_nt(_pythonw(), launcher)
+    return ok, ("registered" if ok else detail)
+
+
+def ensure_watchdog_task(state_dir: str) -> bool | None:
+    return ensure_watchdog_task_detail(state_dir)[0]
+
+
 def _ensure_task_unlimited_nt() -> bool | None:
     return _ensure_task_unlimited_nt_detail()[0]
 
@@ -245,15 +350,17 @@ def install(state_dir: str | None = None) -> str:
 def uninstall() -> str:
     system = platform.system()
     if system == "Windows":
-        subprocess.run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
-                       capture_output=True, text=True)
+        for task in (TASK_NAME, WATCHDOG_TASK_NAME):
+            subprocess.run(["schtasks", "/Delete", "/TN", task, "/F"],
+                           capture_output=True, text=True)
         lnk = _startup_lnk_path()
         if lnk.exists():
             try:
                 lnk.unlink()
             except OSError:
                 pass
-        return "scheduled task %s (and Startup shortcut) removed" % TASK_NAME
+        return ("scheduled task %s (and Startup shortcut) removed"
+                % TASK_NAME)
     if system == "Darwin":
         plist = Path.home() / "Library" / "LaunchAgents" / (PLIST_ID + ".plist")
         subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
@@ -369,6 +476,24 @@ def _remove_startup_shortcut() -> None:
 
 
 def _install_windows(state_dir: str | None) -> str:
+    msg = _install_windows_main(state_dir)
+    sd = state_dir or os.path.join(os.path.expanduser("~"),
+                                   ".codex-autoresume")
+    try:
+        launcher = _write_watchdog_launcher(sd)
+        ok, detail = _register_watchdog_nt(_pythonw(), launcher)
+        if ok:
+            msg += ("; watchdog task '%s' registered (every 2 min)"
+                    % WATCHDOG_TASK_NAME)
+        else:
+            msg += ("; watchdog task '%s' not registered (%s)"
+                    % (WATCHDOG_TASK_NAME, detail or "unknown"))
+    except Exception as e:
+        msg += "; watchdog task '%s' failed (%s)" % (WATCHDOG_TASK_NAME, e)
+    return msg
+
+
+def _install_windows_main(state_dir: str | None) -> str:
     sd = state_dir or os.path.join(os.path.expanduser("~"),
                                    ".codex-autoresume")
     launcher = _write_launcher(sd)
