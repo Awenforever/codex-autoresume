@@ -464,3 +464,17 @@ thread with `account_mismatch`, exposed in `/api/status` and shown as an
 "Account mismatch / 账号不一致" badge in the panel until the block clears
 or the identity changes; together with the event-driven switch detection
 and `limit_reconcile_blocked` this closes the silent ownership blind spot.
+
+## 17. Readable account labels in switch logs (0.4.23)
+
+Account switches used to log 6-8 hex prefixes such as `3f0e1b` /
+`ce08d2`, which told the user nothing. 0.4.23 resolves a local human
+label from CC Switch metadata (`~/.cc-switch/codex_oauth_auth.json`
+accounts: `chatgpt_account_id` -> workspace_name / email; token fields are
+never read into logs or state), and falls back to the auth.json id_token
+email only when its `chatgpt_account_id` matches the access-token account
+(stale ID tokens are ignored). Labels format as `workspace · email（plan）`
+and persist as `quota_account_label`; `quota account changed` daemon-log
+lines and the panel `account_switch` event use them. On startup historical
+`account_switch` event rows whose 6-hex prefixes match the catalog are
+rewritten once to readable labels.

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from codex_autoresume.daemon import Daemon, LIMIT_GRACE
 from codex_autoresume.detect import InterruptionEvent
+from codex_autoresume import account_labels as al
 from codex_autoresume.planner import plan_for_thread
 from codex_autoresume.ratelimits import QuotaSnapshot, Window
 from codex_autoresume.state import ThreadState, WatcherState
@@ -340,9 +341,17 @@ class TestLimitEvidence(unittest.TestCase):
             primary=Window(used_percent=0),
             secondary=Window(used_percent=10),
             plan_type="plus", account_id="b" * 32)
+
+        def _label(acc, auth_path, plan=None, **kw):
+            base = {"a" * 32: "Old · old@example.com",
+                    "b" * 32: "new@example.com"}.get(acc)
+            return al.format_label(base, plan) if base else None
+
         with mock.patch.object(d, "_track_weekly_ratio"), \
                 mock.patch.object(d, "_watch_reset_credits"), \
                 mock.patch.object(d, "_record_reset_events"), \
+                mock.patch("codex_autoresume.account_labels.resolve_label",
+                           side_effect=_label), \
                 mock.patch(
                     "codex_autoresume.ratelimits.fetch_quota_http",
                     return_value=snap):
@@ -351,8 +360,28 @@ class TestLimitEvidence(unittest.TestCase):
         self.assertIsNone(t.last_reset_at)
         self.assertEqual(d.state.quota_account, "b" * 32)
         self.assertEqual(d.state.quota_plan, "plus")
-        self.assertIn("account_switch",
-                      [e["kind"] for e in d.state.event_log])
+        self.assertEqual(d.state.quota_account_label, "new@example.com（plus）")
+        ev = [e for e in d.state.event_log
+              if e["kind"] == "account_switch"][0]
+        self.assertIn("Old · old@example.com", ev["zh"])
+        self.assertIn("new@example.com（plus）", ev["zh"])
+
+    def test_daemon_enrich_rewrites_historical_switch_rows(self):
+        from unittest import mock
+        d = _daemon_stub()
+        d.codex_home = tempfile.mkdtemp(prefix="cxr-home-")
+        d.state.event_log = [{
+            "at": "2026-12-31T15:47:35+08:00", "kind": "account_switch",
+            "zh": "额度账号切换：3f0e1b… → ce08d2…（plus）",
+            "en": "Quota account switched: 3f0e1b… -> ce08d2… (plus)",
+            "thread": ""}]
+        with mock.patch("codex_autoresume.account_labels.load_catalog",
+                        return_value={
+                            "3f0e1b71-aaaa": "Work · w@example.com",
+                            "ce08d2d4-bbbb": "p@example.com"}):
+            d._enrich_account_switch_labels()
+        self.assertIn("Work · w@example.com", d.state.event_log[0]["zh"])
+        self.assertIn("p@example.com", d.state.event_log[0]["en"])
 
     def test_effective_snapshot_feeds_planner_goal_guard(self):
         # goal row with no reset time of its own: the effective snapshot is

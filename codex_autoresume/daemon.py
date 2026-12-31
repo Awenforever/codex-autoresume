@@ -170,6 +170,7 @@ class Daemon:
             self.state = load_state(self.state_path)
             self._prune_event_log()
             self._seed_event_log()
+            self._enrich_account_switch_labels()
             self._sync_external_edits(force=True)
             self._repair_spawn_failure_budget()
             self._repair_resume_budget()
@@ -1068,6 +1069,27 @@ class Daemon:
             st.event_log = kept
             save_state(st)
 
+    def _enrich_account_switch_labels(self) -> None:
+        """Rewrite historical account_switch rows to readable account labels."""
+        st = self.state
+        if st is None:
+            return
+        try:
+            from .account_labels import enrich_event_log, load_catalog
+            auth_path = os.path.join(self.codex_home, "auth.json")
+            cat = load_catalog(auth_path)
+            if st.quota_account and st.quota_account_label:
+                cat.setdefault(st.quota_account.lower(),
+                               st.quota_account_label)
+            changed = enrich_event_log(st.event_log, cat)
+        except Exception:
+            log.debug("account switch label enrichment failed", exc_info=True)
+            return
+        if changed:
+            save_state(st)
+            log.info("account switch events: rewrote %d historical row(s) "
+                     "with readable labels", changed)
+
     def _seed_event_log(self) -> None:
         """One-time backfill so the Log view is useful right after upgrade."""
         st = self.state
@@ -1522,26 +1544,49 @@ class Daemon:
             p, s = self._snapshot.primary, self._snapshot.secondary
             acc = self._snapshot.account_id
             plan = self._snapshot.plan_type
+            auth_path = os.path.join(self.codex_home, "auth.json")
+            try:
+                from .account_labels import resolve_label
+                new_label = resolve_label(acc, auth_path, plan) if acc else None
+            except Exception:
+                new_label = None
             prev_acc = getattr(self, "_quota_account", None)
             if prev_acc is None and self.state is not None:
                 prev_acc = getattr(self.state, "quota_account", None)
+            prev_label = getattr(self, "_quota_account_label", None)
+            if prev_acc and not prev_label and self.state is not None:
+                if getattr(self.state, "quota_account", None) == prev_acc:
+                    prev_label = getattr(self.state, "quota_account_label",
+                                         None)
+                if not prev_label:
+                    try:
+                        from .account_labels import resolve_label
+                        prev_label = resolve_label(
+                            prev_acc, auth_path,
+                            getattr(self.state, "quota_plan", None))
+                    except Exception:
+                        prev_label = None
             if acc and prev_acc and acc != prev_acc:
-                log.warning("quota account changed: %s*** -> %s*** (plan %s)",
-                            prev_acc[:8], acc[:8], plan)
+                old_txt = prev_label or ("%s…" % prev_acc[:8])
+                new_txt = (new_label
+                           or ("%s… (plan %s)" % (acc[:8], plan or "?")))
+                log.warning("quota account changed: %s -> %s",
+                            old_txt, new_txt)
                 self._log_event(
                     "account_switch",
-                    "额度账号切换：%s… → %s…（%s）" % (
-                        prev_acc[:6], acc[:6], plan or "?"),
-                    "Quota account switched: %s… -> %s… (%s)" % (
-                        prev_acc[:6], acc[:6], plan or "?"))
+                    "额度账号切换：%s → %s" % (old_txt, new_txt),
+                    "Quota account switched: %s -> %s" % (old_txt, new_txt))
                 # the old account's window evidence must not gate the new one
                 self._on_identity_switch()
             self._quota_account = acc
+            self._quota_account_label = new_label
             if self.state is not None:
                 if acc:
                     self.state.quota_account = acc
                 if plan:
                     self.state.quota_plan = plan
+                if new_label:
+                    self.state.quota_account_label = new_label
             log.info("quota snapshot: allowed=%s primary=%s%% "
                      "secondary=%s%% credits=%d account=%s plan=%s",
                      self._snapshot.ordinary_usage_allowed,

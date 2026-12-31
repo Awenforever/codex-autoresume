@@ -195,6 +195,7 @@ class WatcherState:
     # still notices an account/plan switch on its first snapshot)
     quota_account: str | None = None
     quota_plan: str | None = None
+    quota_account_label: str | None = None
     # set when a low-usage snapshot contradicts a first-hand interruption:
     # snapshot-based reconciliation must not clear the block until it ends
     limit_reconcile_blocked: bool = False
@@ -271,6 +272,7 @@ def _parse_state_file(src_path: str, state_path: str) -> WatcherState:
     st.limit_window = raw.get("limit_window")
     st.quota_account = raw.get("quota_account")
     st.quota_plan = raw.get("quota_plan")
+    st.quota_account_label = raw.get("quota_account_label")
     st.limit_reconcile_blocked = bool(raw.get("limit_reconcile_blocked", False))
     st.reset_card_key = raw.get("reset_card_key")
     st.reset_card_key_window = raw.get("reset_card_key_window")
@@ -387,6 +389,7 @@ def _save_state_locked(st: WatcherState) -> None:
         "limit_window": st.limit_window,
         "quota_account": st.quota_account,
         "quota_plan": st.quota_plan,
+        "quota_account_label": st.quota_account_label,
         "limit_reconcile_blocked": st.limit_reconcile_blocked,
         "reset_card_key": st.reset_card_key,
         "reset_card_key_window": st.reset_card_key_window,
