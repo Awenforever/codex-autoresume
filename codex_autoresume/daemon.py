@@ -100,6 +100,9 @@ class Daemon:
         self._update_started = False
         self._exit_after: float | None = None
         self._wake = threading.Event()
+        self._auth_changed = threading.Event()
+        self._auth_sig = None
+        self._auth_watch = None
         self._last_spawn_fallback: float = 0.0
         self._state_mtime: float = 0.0
         self._resume_pool = ThreadPoolExecutor(
@@ -191,6 +194,17 @@ class Daemon:
                 threading.Thread(target=self._repair_runner_limit,
                                  name="cxr-runner-limit",
                                  daemon=True).start()
+            if not once:
+                try:
+                    from .authwatch import AuthWatcher, signature as _auth_sig
+                    auth_path = os.path.join(self.codex_home, "auth.json")
+                    self._auth_sig = _auth_sig(auth_path)
+                    self._auth_watch = AuthWatcher(
+                        auth_path, self._on_auth_changed)
+                    self._auth_watch.start()
+                    log.info("watching auth.json for account switches")
+                except Exception:
+                    log.debug("auth watcher failed to start", exc_info=True)
             first_run = not self.state.seen_sources
             if first_run:
                 from .detect import seed_seen
@@ -260,6 +274,27 @@ class Daemon:
         if found != self.codex_bin:
             log.info("codex binary moved: %s -> %s", self.codex_bin, found)
             self.codex_bin = found
+
+    def _on_auth_changed(self) -> None:
+        """Watcher thread callback: wake the loop and refresh immediately."""
+        self._snapshot_at = 0.0
+        self._auth_changed.set()
+        self._wake.set()
+
+    def _auth_change_pending(self) -> bool:
+        """True once per auth.json write (event flag or tick-stat fallback)."""
+        from .authwatch import signature
+        sig = signature(os.path.join(self.codex_home, "auth.json"))
+        changed = self._auth_changed.is_set()
+        if self._auth_changed.is_set():
+            self._auth_changed.clear()
+        if sig is not None:
+            if self._auth_sig is not None and sig != self._auth_sig:
+                changed = True
+            self._auth_sig = sig
+        if changed:
+            self._snapshot_at = 0.0
+        return changed
 
     def _refresh_codex_view_once(self) -> None:
         """Read the Codex view off the HTTP path; keep the last good one.
@@ -478,8 +513,12 @@ class Daemon:
             e.kind in ("usage_primary", "usage_weekly")
             or (e.kind == "goal_limited" and e.goal_status == "usage_limited")
             for e in live_events)
+        auth_changed = self._auth_change_pending()
+        if auth_changed:
+            log.info("auth.json changed; refreshing quota identity now")
         raw = self._quota_snapshot(
-            force=new_limit_evidence or self._need_snapshot())
+            force=(new_limit_evidence or auth_changed
+                   or self._need_snapshot()))
         self._reconcile_limit(raw)
         self._note_limit_evidence(live_events, raw)
         snapshot = self._effective_snapshot(raw)
@@ -1535,6 +1574,8 @@ class Daemon:
             st.limit_until_iso = None
             st.limit_window = None
             st.limit_reconcile_blocked = False
+            for t in st.threads.values():
+                t.account_mismatch = False
             return None
         return (st.limit_window or "primary", until)
 
@@ -1560,6 +1601,8 @@ class Daemon:
         st.limit_until_iso = None
         st.limit_window = None
         st.limit_reconcile_blocked = False
+        for t in st.threads.values():
+            t.account_mismatch = False
         log.info("quota-limit evidence cleared%s",
                  (" (%s window reset)" % window) if window else "")
 
@@ -1577,11 +1620,34 @@ class Daemon:
         # model availability differs per plan; don't serve the old catalog
         self._models = None
         self._models_at = 0.0
+        g = (getattr(self, "cfg", None) or {}).get("general") or {}
+        min_cd = float(g.get("min_resume_interval_sec", 180) or 0)
         changed = False
         for t in self.state.threads.values():
             if t.last_reset_at:
                 t.last_reset_at = None
                 changed = True
+            if t.account_mismatch:
+                t.account_mismatch = False
+                changed = True
+            if t.fail_streak:
+                t.fail_streak = 0
+                changed = True
+            if t.overload_streak:
+                t.overload_streak = 0
+                changed = True
+            if t.next_wake_iso:
+                t.next_wake_iso = None
+                changed = True
+            if t.last_resume_iso:
+                try:
+                    since = (_now() - datetime.fromisoformat(
+                        t.last_resume_iso)).total_seconds()
+                except ValueError:
+                    since = None
+                if since is not None and since < min_cd:
+                    t.last_resume_iso = None
+                    changed = True
         if changed:
             save_state(self.state)
 
@@ -1641,7 +1707,8 @@ class Daemon:
         self._drop_stale_reset_markers(until)
 
     def _note_limit_contradiction(self, window: str, reset_at: datetime,
-                                  raw: QuotaSnapshot | None) -> None:
+                                  raw: QuotaSnapshot | None,
+                                  thread_id: str | None = None) -> None:
         """Freeze snapshot reconciliation when it contradicts an interruption.
 
         An idle 0%% window reports ``resets_at`` sliding with "now" (~+5h),
@@ -1665,6 +1732,10 @@ class Daemon:
                 and snap_reset > reset_at + timedelta(minutes=15)):
             return
         st.limit_reconcile_blocked = True
+        if thread_id:
+            t = st.threads.get(thread_id)
+            if t is not None and not t.account_mismatch:
+                t.account_mismatch = True
         log.warning("quota snapshot contradicts %s interruption (used=%s%%, "
                     "snapshot reset=%s, interruption reset=%s); ignoring "
                     "snapshot reconciliation until the block expires",
@@ -1677,7 +1748,8 @@ class Daemon:
             "额度快照与中断证据不一致（快照 %s%%）；暂停用快照对该窗口对账"
             % used,
             "Quota snapshot contradicts interruption (used %s%%); "
-            "ignoring snapshot reconciliation for this block" % used)
+            "ignoring snapshot reconciliation for this block" % used,
+            thread_id)
 
     def _drop_stale_reset_markers(self, until: datetime) -> None:
         """Forget per-thread reset times belonging to the window just proven over.
@@ -1725,8 +1797,8 @@ class Daemon:
                     # until 16:58).
                     if e.reset_at > now:
                         self._set_limit(window, e.reset_at)
-                        self._note_limit_contradiction(window, e.reset_at,
-                                                       raw)
+                        self._note_limit_contradiction(
+                            window, e.reset_at, raw, e.thread_id)
                     continue
                 # reset time absent/unparsable: the CURRENT window's reset is
                 # still the right boundary; only fall back to a blind block
@@ -1736,7 +1808,8 @@ class Daemon:
                     until = datetime.fromtimestamp(w.resets_at).astimezone()
                     if until > now:
                         self._set_limit(window, until)
-                        self._note_limit_contradiction(window, until, raw)
+                        self._note_limit_contradiction(
+                            window, until, raw, e.thread_id)
                         continue
                 self._set_limit(
                     window,
@@ -1745,7 +1818,7 @@ class Daemon:
                 self._note_limit_contradiction(
                     window,
                     now + (timedelta(hours=1) if window == "weekly"
-                           else timedelta(minutes=15)), raw)
+                           else timedelta(minutes=15)), raw, e.thread_id)
                 continue
             if e.kind != "goal_limited":
                 continue

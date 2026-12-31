@@ -579,6 +579,7 @@ recent:"近期会话",
 noThread:"暂无近期会话——在 Codex 里打开一个对话，面板会自动刷新",
 guard:"守护",weekly:"跨周",card:"重置卡",noneC:"（无）",creditsExpTip:"所有重置赠送中最早到期的一张（到期即作废）",
 acctOther:"其他账号",acctOtherTip:"该会话属于另一个工作空间；面板额度与兑卡来自当前读取的账号",
+acctMismatch:"账号不一致",acctMismatchTip:"额度快照与中断证据来自不同账号/工作空间；已暂停按快照对账，等待中断重置或账号切换",
 creditArmed:"已就绪：周额度耗尽时会自动消耗一张重置卡",creditNoCard:"没有可用的重置卡",creditNotWaiting:"该会话当前不是在等周额度",creditRedeeming:"正在消耗重置卡…",creditPending:"等待额度快照；满足条件后会自动消耗",creditOff:"已关闭重置卡自动消耗",
 model:"模型",inherit:"继承",rsn:"推理",prompt:"继续指令",resetD:"恢复默认",
 lastUpd:"最近",resumed:"成功恢复",times:" 次",tryPfx:"（尝试 ",trySfx:"）",
@@ -626,6 +627,7 @@ recent:"Recent conversations",
 noThread:"No recent conversations — open one in Codex; the panel refreshes automatically",
 guard:"Auto-resume",weekly:"Weekly",card:"Credits",noneC:"(none)",
 acctOther:"Other account",acctOtherTip:"This thread belongs to another workspace; the panel quota and credits come from the account the guard reads",
+acctMismatch:"Account mismatch",acctMismatchTip:"The quota snapshot and the interruption disagree (different account/workspace); snapshot reconciliation is paused until reset or an account switch",
 creditArmed:"Armed: spends a reset credit when the weekly quota runs out",creditNoCard:"No reset credits available",creditNotWaiting:"This conversation is not waiting on the weekly quota",creditRedeeming:"Redeeming a reset credit…",creditPending:"Waiting for a quota snapshot; the credit will be spent automatically",creditOff:"Reset-credit auto spend off",
 creditsExpTip:"Expiry of the reset credit that expires first",model:"Model",inherit:"Inherit",rsn:"Reasoning",prompt:"Resume prompt",
 resetD:"Reset",lastUpd:"Last",resumed:"resumed",times:"×",tryPfx:" (",
@@ -1096,6 +1098,8 @@ function badgesHtml(t){
 var pinfo=phaseInfo(t);
 return (t.other_account?'<span class="badge gstat tipn" data-tip="'+
 esc(L("acctOtherTip"))+'">'+L("acctOther")+"</span>":"")+
+(t.account_mismatch?'<span class="badge gstat tipn" data-tip="'+
+esc(L("acctMismatchTip"))+'">'+L("acctMismatch")+"</span>":"")+
 (t.is_goal?'<span class="badge goal">GOAL</span>':"")+
 (pinfo?'<span class="badge ph '+pinfo.cls+' tipn" data-tip="'+esc(pinfo.tip)+'">'+
 esc(pinfo.label)+"</span>":
@@ -1819,6 +1823,8 @@ class ControlApi:
                     and info.creator_account_id
                     and info.creator_account_id !=
                     getattr(getattr(d, "_snapshot", None), "account_id", None)),
+                "account_mismatch": bool(
+                    t is not None and getattr(t, "account_mismatch", False)),
                 "title": (info.name or info.title or "").replace("\n", " ")[:60],
                 "is_goal": goal is not None or bool(t and t.is_goal),
                 "goal_status": (goal or {}).get("status"),

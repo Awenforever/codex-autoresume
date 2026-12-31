@@ -94,6 +94,9 @@ class ThreadState:
     ui_pin: bool = False
     ui_order: int | None = None
     ui_order_at: float | None = None
+    # quota snapshot and interruption evidence disagreed (different account/
+    # workspace); shown as a panel badge until the block clears/switches
+    account_mismatch: bool = False
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def append_history(self, entry: dict[str, Any], keep: int = 50) -> None:

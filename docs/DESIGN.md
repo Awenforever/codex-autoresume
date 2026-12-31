@@ -442,3 +442,25 @@ restarts the task after two such checks (a hung process used to look alive
 forever). News degradation/recovery also fires a Windows tray balloon and
 the `notify_command` hook (`news_source_degraded` / `news_source_recovered`,
 `[announcements] notify` default true).
+
+## 16. Event-driven account switching and mismatch visibility (0.4.22)
+
+Account switches were noticed only on the next quota poll (60-83s; plus
+the 30s tick and the 180s min-resume cooldown), so after switching in the
+desktop app or CC Switch the waiting goal could sit idle until the user
+clicked Continue. The Codex auth file is the single source of the quota
+identity and is rewritten on both paths (`~/.codex/auth.json`). The daemon
+now runs `AuthWatcher`: on Windows a `ReadDirectoryChangesW` thread on the
+codex home filters `auth.json` writes (poll fallback elsewhere), and the
+tick also compares the file signature as a backup. A change wakes the
+event loop immediately, forces a quota snapshot, and `_on_identity_switch`
+now also clears the per-thread resume cooldown, fail/overload streaks and
+next wake so the first try under the new account is not delayed.
+
+For legacy threads with `creator_account_id = NULL` the guard still cannot
+prove ownership from Codex metadata (threads/rollout/turn metadata carry no
+account). Instead `quota_snapshot_mismatch` now marks the interrupted
+thread with `account_mismatch`, exposed in `/api/status` and shown as an
+"Account mismatch / 账号不一致" badge in the panel until the block clears
+or the identity changes; together with the event-driven switch detection
+and `limit_reconcile_blocked` this closes the silent ownership blind spot.

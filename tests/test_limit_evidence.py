@@ -285,6 +285,36 @@ class TestLimitEvidence(unittest.TestCase):
         self.assertIsNone(self.d._active_limit())
         self.assertFalse(self.d.state.limit_reconcile_blocked)
 
+    def test_contradiction_marks_thread_account_mismatch(self):
+        t = self.d.state.thread("t1")
+        t.tracked = True
+        now = self.now.replace(microsecond=0)
+        reset = now + timedelta(hours=5)
+        raw = self.snap(p=0, p_reset=now + timedelta(hours=5, seconds=2))
+        self.d._note_limit_evidence(
+            [self.usage_event("usage_primary", reset)], raw)
+        self.assertTrue(t.account_mismatch)
+        self.d._on_identity_switch()
+        self.assertFalse(t.account_mismatch)
+
+    def test_identity_switch_clears_cooldown_and_fail_streak(self):
+        t1 = self.d.state.thread("t1")
+        t1.tracked = True
+        t1.fail_streak = 4
+        t1.overload_streak = 2
+        t1.next_wake_iso = (self.now + timedelta(hours=1)).isoformat()
+        t1.last_resume_iso = (self.now - timedelta(seconds=30)).isoformat()
+        old = (self.now - timedelta(hours=1)).isoformat()
+        t2 = self.d.state.thread("t2")
+        t2.tracked = True
+        t2.last_resume_iso = old
+        self.d._on_identity_switch()
+        self.assertEqual(t1.fail_streak, 0)
+        self.assertEqual(t1.overload_streak, 0)
+        self.assertIsNone(t1.next_wake_iso)
+        self.assertIsNone(t1.last_resume_iso)
+        self.assertEqual(t2.last_resume_iso, old)
+
     def test_limit_expiry_clears_reconcile_block(self):
         self.d.state.limit_until_iso = (
             self.now - timedelta(seconds=1)).isoformat()
