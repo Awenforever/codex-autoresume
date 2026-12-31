@@ -79,6 +79,9 @@ DEFAULTS: dict[str, Any] = {
         # when the app holds a goal thread's writer (all RPC rejected),
         # click the app's own Continue button via UI automation
         "uia_resume": True,
+        # when that button is missing because the app window is hidden in
+        # the tray, wake the app window first and retry the click
+        "uia_wake_hidden": True,
         # when true the daemon detects and plans but never invokes codex:
         # no prompts are ever sent (safe first-deployment mode)
         "dry_run": False,

@@ -2793,7 +2793,7 @@ class Daemon:
                 log.info("uia resume skipped: %d guarded limited goals "
                          "(ambiguous)", len(limited))
                 return False
-            from .uia import click_continue
+            from .uia import click_continue, visible_window, wake_app
             self._capture_resume_floor(thread_id, t)
             try:
                 res = click_continue()
@@ -2802,8 +2802,33 @@ class Daemon:
                             "responding); will retry")
                 return False
             if not res.get("clicked"):
-                log.info("uia Continue not clickable: %s", res.get("detail"))
-                return False
+                detail = str(res.get("detail") or "")
+                if ("no matching Continue button" in detail
+                        and self.cfg["general"].get("uia_wake_hidden", True)
+                        and not visible_window()):
+                    log.info("uia Continue unavailable (%s); waking the hidden "
+                             "app window", detail)
+                    wake = wake_app()
+                    if not wake.get("activated"):
+                        log.warning("could not wake the app window: %s",
+                                    (wake.get("detail") or wake))
+                        return False
+                    deadline = time.monotonic() + 18.0
+                    res = {"clicked": False, "detail": detail}
+                    while time.monotonic() < deadline:
+                        time.sleep(1.5)
+                        if not visible_window():
+                            continue
+                        try:
+                            res = click_continue()
+                        except subprocess.TimeoutExpired:
+                            continue
+                        if res.get("clicked"):
+                            break
+                if not res.get("clicked"):
+                    log.info("uia Continue not clickable: %s",
+                             res.get("detail"))
+                    return False
             time.sleep(3)
             after = {g["thread_id"]: g.get("status")
                      for g in CodexState(self.codex_home).goals()}

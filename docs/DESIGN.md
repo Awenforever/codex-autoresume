@@ -478,3 +478,26 @@ and persist as `quota_account_label`; `quota account changed` daemon-log
 lines and the panel `account_switch` event use them. On startup historical
 `account_switch` event rows whose 6-hex prefixes match the catalog are
 rewritten once to readable labels.
+
+## 18. Wake the hidden app window before UIA Continue (0.4.24)
+
+When the desktop app owns a usage-limited goal thread's writer, every
+external RPC is rejected (`GoalBusyError`) and the only remaining resume
+path is clicking the app's own Continue button via UI Automation. On
+2027-01-01 the quota reset at 05:04:30 but the app window had been closed
+to the tray: all ChatGPT processes had `MainWindowHandle = 0`, UIA found
+no Continue button, and the guard retried every ~3 min for 90 minutes
+until the user clicked Continue manually.
+
+0.4.24 adds two read-only/wake helpers in `uia.py`: `visible_window()`
+checks whether any ChatGPT/codex process owns a top-level window, and
+`wake_app()` activates the app's registered Start-menu AppID via
+`shell:AppsFolder\<AppID>` (discovered from `Get-StartApps`
+`OpenAI.Codex*!App`, with a process-path fallback). When `click_continue`
+reports no matching button and no app window is visible, the daemon logs,
+wakes the app, and retries the click for up to 18 s once the window
+appears. The behavior is controlled by `general.uia_wake_hidden`
+(default true). The wake activates the existing app process (verified on
+the installed package: same main PID, no duplicate process); it never
+clicks when the window is already visible or when another guarded goal
+is ambiguous.

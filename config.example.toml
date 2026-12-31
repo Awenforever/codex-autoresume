@@ -40,6 +40,10 @@ server_overloaded_cooldown_sec = 180
 # guarding is opt-in per conversation via the control panel
 # (http://127.0.0.1:8765), the `watch` command, or the Codex plugin.
 auto_track = false
+
+# When the app owns a goal thread and its window is hidden in the tray, wake
+# the app window so the Continue button can be clicked (UI automation).
+uia_wake_hidden = true
 auto_track_max_age_hours = 36
 
 # Optional shell command fired on resume outcomes.

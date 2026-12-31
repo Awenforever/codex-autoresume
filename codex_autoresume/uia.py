@@ -84,6 +84,68 @@ def find_continue_buttons(names: list[str] | None = None) -> list[dict]:
         return []
 
 
+_WAKE_PS = r'''
+$out = @{ activated = $false; app = ""; detail = "" }
+try {
+    $apps = Get-StartApps -ErrorAction SilentlyContinue
+    $app = $apps | Where-Object { $_.AppID -like 'OpenAI.Codex*!App' } | Select-Object -First 1
+    if (-not $app) {
+        $app = $apps | Where-Object { $_.Name -eq 'ChatGPT' } | Select-Object -First 1
+    }
+    if ($app) {
+        Start-Process ("shell:AppsFolder\" + $app.AppID)
+        $out.activated = $true
+        $out.app = $app.AppID
+    } else {
+        $p = Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe'" -ErrorAction SilentlyContinue |
+             Where-Object { $_.CommandLine -notmatch '--type=' } | Select-Object -First 1
+        if ($p -and $p.ExecutablePath) {
+            $exe = $p.ExecutablePath
+            if ($exe -match 'WindowsApps\\([^\\]+)_\d+(?:\.\d+)+_[^_]+__([^\\]+)\\') {
+                $appId = $Matches[1] + "_" + $Matches[2] + "!App"
+                Start-Process ("shell:AppsFolder\" + $appId)
+                $out.app = $appId
+            } else {
+                Start-Process $exe
+                $out.app = $exe
+            }
+            $out.activated = $true
+        }
+    }
+} catch { $out.detail = $_.Exception.Message }
+$out | ConvertTo-Json -Compress
+'''
+
+_VISIBLE_PS = r'''
+$p = Get-Process -Name ChatGPT,codex -ErrorAction SilentlyContinue |
+     Where-Object { $_.MainWindowHandle -ne 0 }
+if ($p) { ($p | ForEach-Object { $_.Id.ToString() }) -join "," } else { "" }
+'''
+
+
+def wake_app() -> dict:
+    """Bring the Codex/ChatGPT desktop window back from the tray."""
+    try:
+        out = _run_ps(_WAKE_PS, timeout=30)
+    except Exception as e:
+        return {"activated": False, "detail": "wake probe failed: %s" % e}
+    try:
+        data = json.loads(out)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {"activated": False, "detail": "no parseable wake result: %s" % out[:200]}
+
+
+def visible_window() -> bool:
+    """True when the desktop app currently has a visible top-level window."""
+    try:
+        return bool(_run_ps(_VISIBLE_PS, timeout=15).strip())
+    except Exception:
+        return False
+
+
 def click_continue(names: list[str] | None = None,
                    require_visible: bool = True) -> dict:
     """Invoke the first clickable continue button. Returns what happened."""
