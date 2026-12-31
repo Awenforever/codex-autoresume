@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta
+from unittest import mock
 
 from codex_autoresume.daemon import Daemon
 from codex_autoresume.ratelimits import QuotaSnapshot, Window
@@ -67,12 +68,19 @@ class TestNewsSourceHealth(unittest.TestCase):
 
     def test_first_observation_seeds_and_flags_degraded(self):
         d = _daemon()
-        d._track_news_sources(self._ann(cr_ok=True, wr_ok=False, op_ok=False))
+        d.cfg = {"general": {"notify_command": ""},
+                 "announcements": {"notify": True}}
+        with mock.patch("codex_autoresume.notify.desktop") as desk:
+            d._track_news_sources(self._ann(cr_ok=True, wr_ok=False, op_ok=False))
+        desk.assert_called_once()
         st = load_state(d.state.state_path)
         self.assertTrue(st.news_source_health["codex-reset"]["ok"])
         self.assertFalse(st.news_source_health["willreset"]["ok"])
         self.assertEqual([e["kind"] for e in st.event_log],
                          ["news_source_degraded"])
+        with mock.patch("codex_autoresume.notify.desktop") as desk:
+            d._track_news_sources(self._ann(cr_ok=True, wr_ok=False, op_ok=False))
+        desk.assert_not_called()
 
     def test_transitions_are_logged_without_duplicates(self):
         d = _daemon()

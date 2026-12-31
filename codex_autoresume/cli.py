@@ -59,7 +59,7 @@ def cmd_watchdog(args) -> int:
     cfg = _load(args)
     state_dir = _state_dir_from(args, cfg)
     from .watchdog import check
-    if check(cfg, state_dir) == "start_failed":
+    if check(cfg, state_dir) in ("start_failed", "restart_failed"):
         print("watchdog: could not start the daemon / 无法拉起守护进程",
               file=sys.stderr)
         return 1

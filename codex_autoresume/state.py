@@ -188,6 +188,13 @@ class WatcherState:
     # 99% is trailing and must not trigger resumes or the ring
     limit_until_iso: str | None = None
     limit_window: str | None = None     # "primary" | "weekly"
+    # account identity of the last quota snapshot (persisted so a restart
+    # still notices an account/plan switch on its first snapshot)
+    quota_account: str | None = None
+    quota_plan: str | None = None
+    # set when a low-usage snapshot contradicts a first-hand interruption:
+    # snapshot-based reconciliation must not clear the block until it ends
+    limit_reconcile_blocked: bool = False
     # idempotency key of the current weekly-exhaustion redemption attempt,
     # tied to the weekly window it was generated for. Reused across retries
     # so a lost RPC response can never burn a second credit; cleared on
@@ -259,6 +266,9 @@ def _parse_state_file(src_path: str, state_path: str) -> WatcherState:
     st.weekly_ratio_s1 = raw.get("weekly_ratio_s1")
     st.limit_until_iso = raw.get("limit_until_iso")
     st.limit_window = raw.get("limit_window")
+    st.quota_account = raw.get("quota_account")
+    st.quota_plan = raw.get("quota_plan")
+    st.limit_reconcile_blocked = bool(raw.get("limit_reconcile_blocked", False))
     st.reset_card_key = raw.get("reset_card_key")
     st.reset_card_key_window = raw.get("reset_card_key_window")
     return st
@@ -372,6 +382,9 @@ def _save_state_locked(st: WatcherState) -> None:
         "weekly_ratio_s1": st.weekly_ratio_s1,
         "limit_until_iso": st.limit_until_iso,
         "limit_window": st.limit_window,
+        "quota_account": st.quota_account,
+        "quota_plan": st.quota_plan,
+        "limit_reconcile_blocked": st.limit_reconcile_blocked,
         "reset_card_key": st.reset_card_key,
         "reset_card_key_window": st.reset_card_key_window,
     }

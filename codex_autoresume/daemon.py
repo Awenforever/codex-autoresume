@@ -1482,19 +1482,27 @@ class Daemon:
             self._record_reset_events()
             p, s = self._snapshot.primary, self._snapshot.secondary
             acc = self._snapshot.account_id
+            plan = self._snapshot.plan_type
             prev_acc = getattr(self, "_quota_account", None)
+            if prev_acc is None and self.state is not None:
+                prev_acc = getattr(self.state, "quota_account", None)
             if acc and prev_acc and acc != prev_acc:
                 log.warning("quota account changed: %s*** -> %s*** (plan %s)",
-                            prev_acc[:8], acc[:8], self._snapshot.plan_type)
+                            prev_acc[:8], acc[:8], plan)
                 self._log_event(
                     "account_switch",
                     "额度账号切换：%s… → %s…（%s）" % (
-                        prev_acc[:6], acc[:6], self._snapshot.plan_type or "?"),
+                        prev_acc[:6], acc[:6], plan or "?"),
                     "Quota account switched: %s… -> %s… (%s)" % (
-                        prev_acc[:6], acc[:6], self._snapshot.plan_type or "?"))
+                        prev_acc[:6], acc[:6], plan or "?"))
                 # the old account's window evidence must not gate the new one
                 self._on_identity_switch()
             self._quota_account = acc
+            if self.state is not None:
+                if acc:
+                    self.state.quota_account = acc
+                if plan:
+                    self.state.quota_plan = plan
             log.info("quota snapshot: allowed=%s primary=%s%% "
                      "secondary=%s%% credits=%d account=%s plan=%s",
                      self._snapshot.ordinary_usage_allowed,
@@ -1526,6 +1534,7 @@ class Daemon:
         if _now() >= until:
             st.limit_until_iso = None
             st.limit_window = None
+            st.limit_reconcile_blocked = False
             return None
         return (st.limit_window or "primary", until)
 
@@ -1550,6 +1559,7 @@ class Daemon:
             return
         st.limit_until_iso = None
         st.limit_window = None
+        st.limit_reconcile_blocked = False
         log.info("quota-limit evidence cleared%s",
                  (" (%s window reset)" % window) if window else "")
 
@@ -1612,6 +1622,8 @@ class Daemon:
         lim = self._active_limit()
         if lim is None or raw is None:
             return
+        if self.state.limit_reconcile_blocked:
+            return
         window, until = lim
         w = raw.secondary if window == "weekly" else raw.primary
         if not w.resets_at:
@@ -1627,6 +1639,45 @@ class Daemon:
             return
         self._clear_limit(window)
         self._drop_stale_reset_markers(until)
+
+    def _note_limit_contradiction(self, window: str, reset_at: datetime,
+                                  raw: QuotaSnapshot | None) -> None:
+        """Freeze snapshot reconciliation when it contradicts an interruption.
+
+        An idle 0%% window reports ``resets_at`` sliding with "now" (~+5h),
+        so a snapshot from a *different* account/workspace can overtake the
+        interruption reset + grace two minutes after every failed resume
+        (2026-12-31: 8 resumes in 25 min while the app still answered
+        ``usage limit``). Low usage with a boundary at or near the
+        interruption reset is not proof of a newer window: keep the block
+        authoritative until it expires or the account identity changes.
+        """
+        st = self.state
+        if st is None or raw is None or st.limit_reconcile_blocked:
+            return
+        w = raw.secondary if window == "weekly" else raw.primary
+        used = w.used_percent
+        if used is None or used >= 50:
+            return
+        snap_reset = (datetime.fromtimestamp(w.resets_at).astimezone()
+                      if w.resets_at else None)
+        if (snap_reset is not None
+                and snap_reset > reset_at + timedelta(minutes=15)):
+            return
+        st.limit_reconcile_blocked = True
+        log.warning("quota snapshot contradicts %s interruption (used=%s%%, "
+                    "snapshot reset=%s, interruption reset=%s); ignoring "
+                    "snapshot reconciliation until the block expires",
+                    window, used,
+                    (snap_reset.isoformat(timespec="seconds")
+                     if snap_reset else "none"),
+                    reset_at.isoformat(timespec="seconds"))
+        self._log_event(
+            "quota_snapshot_mismatch",
+            "额度快照与中断证据不一致（快照 %s%%）；暂停用快照对该窗口对账"
+            % used,
+            "Quota snapshot contradicts interruption (used %s%%); "
+            "ignoring snapshot reconciliation for this block" % used)
 
     def _drop_stale_reset_markers(self, until: datetime) -> None:
         """Forget per-thread reset times belonging to the window just proven over.
@@ -1674,6 +1725,8 @@ class Daemon:
                     # until 16:58).
                     if e.reset_at > now:
                         self._set_limit(window, e.reset_at)
+                        self._note_limit_contradiction(window, e.reset_at,
+                                                       raw)
                     continue
                 # reset time absent/unparsable: the CURRENT window's reset is
                 # still the right boundary; only fall back to a blind block
@@ -1683,11 +1736,16 @@ class Daemon:
                     until = datetime.fromtimestamp(w.resets_at).astimezone()
                     if until > now:
                         self._set_limit(window, until)
+                        self._note_limit_contradiction(window, until, raw)
                         continue
                 self._set_limit(
                     window,
                     now + (timedelta(hours=1) if window == "weekly"
                            else timedelta(minutes=15)))
+                self._note_limit_contradiction(
+                    window,
+                    now + (timedelta(hours=1) if window == "weekly"
+                           else timedelta(minutes=15)), raw)
                 continue
             if e.kind != "goal_limited":
                 continue
@@ -1783,12 +1841,16 @@ class Daemon:
                                     % msg)
                     log.warning("news sources degraded: only %d/%d reachable",
                                 ok_now, total)
+                    self._alert_news("news_source_degraded",
+                                     "资讯源仅剩 %s 可用" % msg)
                 else:
                     msg = "%d/%d" % (ok_now, total)
                     self._log_event("news_source_recovered",
                                     "资讯源恢复至 %s 可用" % msg,
                                     "News sources recovered: %s reachable"
                                     % msg)
+                    self._alert_news("news_source_recovered",
+                                     "资讯源恢复至 %s 可用" % msg)
         elif ok_now <= 1:
             msg = "%d/%d" % (ok_now, total)
             self._log_event("news_source_degraded",
@@ -1796,9 +1858,22 @@ class Daemon:
                             "News sources degraded: only %s reachable" % msg)
             log.warning("news sources degraded: only %d/%d reachable",
                         ok_now, total)
+            self._alert_news("news_source_degraded",
+                             "资讯源仅剩 %s 可用" % msg)
         if cur != prev:
             st.news_source_health = cur
             save_state(st)
+
+    def _alert_news(self, event: str, message: str) -> None:
+        acfg = (getattr(self, "cfg", None) or {}).get("announcements") or {}
+        if acfg.get("notify", True) is False:
+            return
+        try:
+            from .notify import desktop
+            desktop("Codex Guard", message)
+        except Exception:
+            log.debug("desktop notification failed", exc_info=True)
+        self._fire_notify_command(event, "news", message)
 
     def _log_announcement(self, ann: dict | None) -> None:
         """Maintain a rolling 48h window over the merged timelines.
@@ -2759,21 +2834,26 @@ class Daemon:
         last["interrupt"] = now
         self._play_sound("interrupt")
 
-    def _notify(self, thread_id: str, kind: str, detail: str = "") -> None:
-        cmd = self.cfg["general"]["notify_command"]
+    def _fire_notify_command(self, event: str, reason: str,
+                             detail: str = "", thread_id: str = "") -> None:
+        cmd = ((getattr(self, "cfg", None) or {}).get("general", {})
+               or {}).get("notify_command", "")
         if not cmd:
             return
         # detail carries model/CLI output and lands in a user shell command
         detail = re.sub(r'[\x00-\x1f\x7f"\'&|<>^%`$\\]', " ", detail[:200])
-        sub = (cmd.replace("{event}", "resume_" + kind)
-                  .replace("{thread_id}", thread_id)
-                  .replace("{reason}", kind)
+        sub = (cmd.replace("{event}", event)
+                  .replace("{thread_id}", thread_id or "")
+                  .replace("{reason}", reason)
                   .replace("{detail}", detail))
         try:
             subprocess.run(sub, shell=True, timeout=30,
                            creationflags=0x08000000 if os.name == "nt" else 0)
         except Exception as e:
             log.warning("notify_command failed: %s", e)
+
+    def _notify(self, thread_id: str, kind: str, detail: str = "") -> None:
+        self._fire_notify_command("resume_" + kind, kind, detail, thread_id)
 
     def _reap_finished_resumes(self) -> None:   # placeholder for future stats
         pass

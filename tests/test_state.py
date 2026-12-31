@@ -193,12 +193,12 @@ class StateDurabilityTest(unittest.TestCase):
                       "w", encoding="utf-8") as f:
                 f.write("{}")
         with mock.patch("codex_autoresume.state.time.strftime",
-                        return_value="20261231"):
+                        return_value="20991231"):
             save_state(st)
         names = sorted(n for n in os.listdir(snap_dir)
                        if n.startswith("state-") and n.endswith(".json"))
         self.assertEqual(len(names), 14, names)
-        self.assertIn("state-20261231.json", names)
+        self.assertIn("state-20991231.json", names)
         self.assertIn("state-20200120.json", names)
         self.assertNotIn("state-20200101.json", names)
 

@@ -162,6 +162,8 @@ DEFAULTS: dict[str, Any] = {
         # how often the three sources are re-fetched (seconds)
         "refresh_sec": 120,
         "timeout_sec": 10,
+        # desktop balloon + notify_command when news sources degrade/recover
+        "notify": True,
         # reset announcements / forecast banner (HTML)
         # "url": "https://opentherank.com/codex-reset",
         # structured X timeline incl. ship/feature days (JSON)

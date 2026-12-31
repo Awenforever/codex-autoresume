@@ -75,6 +75,12 @@ enabled = true
 interrupt = "exclamation"
 resume = "asterisk"
 
+[announcements]
+# Desktop balloon (and notify_command with {event}=news_source_degraded /
+# news_source_recovered) when the news feed drops to one reachable source or
+# recovers.
+notify = true
+
 [resume]
 # "exec"  -> headless `codex exec resume` (supports model/effort overrides)
 # "queue" -> `codex queue` (delivered inside the desktop app; keeps the

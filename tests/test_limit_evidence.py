@@ -251,6 +251,79 @@ class TestLimitEvidence(unittest.TestCase):
             self.snap(p=70, p_reset=self.now + timedelta(hours=4)))
         self.assertEqual(self.d._active_limit()[1], old_reset + LIMIT_GRACE)
 
+    def test_sliding_low_snapshot_cannot_clear_interruption(self):
+        # 2026-12-31 loop: an idle 0% window slides its reset (~now+5h) past
+        # the interruption boundary + grace two minutes after every failed
+        # resume; that snapshot must not clear the block.
+        now = self.now.replace(microsecond=0)
+        reset = now + timedelta(hours=5)
+        raw = self.snap(p=0, p_reset=now + timedelta(hours=5, seconds=2))
+        self.d._note_limit_evidence(
+            [self.usage_event("usage_primary", reset)], raw)
+        self.assertTrue(self.d.state.limit_reconcile_blocked)
+        self.d._reconcile_limit(
+            self.snap(p=0, p_reset=now + timedelta(hours=5, minutes=10)))
+        self.assertIsNotNone(self.d._active_limit())
+        kinds = [e["kind"] for e in self.d.state.event_log]
+        self.assertIn("quota_snapshot_mismatch", kinds)
+
+    def test_low_snapshot_much_later_than_interruption_not_blocked(self):
+        reset = self.now + timedelta(minutes=80)
+        raw = self.snap(p=99, p_reset=reset)
+        self.d._note_limit_evidence(
+            [self.usage_event("usage_primary", reset)], raw)
+        self.assertFalse(self.d.state.limit_reconcile_blocked)
+        self.d._reconcile_limit(
+            self.snap(p=0, p_reset=self.now + timedelta(hours=5)))
+        self.assertIsNone(self.d._active_limit())
+
+    def test_identity_switch_clears_reconcile_block(self):
+        reset = self.now + timedelta(minutes=30)
+        self.d._set_limit("primary", reset)
+        self.d.state.limit_reconcile_blocked = True
+        self.d._on_identity_switch()
+        self.assertIsNone(self.d._active_limit())
+        self.assertFalse(self.d.state.limit_reconcile_blocked)
+
+    def test_limit_expiry_clears_reconcile_block(self):
+        self.d.state.limit_until_iso = (
+            self.now - timedelta(seconds=1)).isoformat()
+        self.d.state.limit_window = "primary"
+        self.d.state.limit_reconcile_blocked = True
+        self.assertIsNone(self.d._active_limit())
+        self.assertFalse(self.d.state.limit_reconcile_blocked)
+
+    def test_account_switch_after_restart_uses_persisted_identity(self):
+        from unittest import mock
+        d = _daemon_stub()
+        d.cfg = _cfg()
+        d.codex_home = tempfile.mkdtemp(prefix="cxr-home-")
+        d._usage_samples = []
+        d.state.quota_account = "a" * 32
+        reset = self.now + timedelta(hours=1)
+        d._set_limit("primary", reset)
+        t = d.state.thread("t1")
+        t.tracked = True
+        t.last_kind = "usage_primary"
+        t.last_reset_at = reset.isoformat()
+        snap = QuotaSnapshot(
+            primary=Window(used_percent=0),
+            secondary=Window(used_percent=10),
+            plan_type="plus", account_id="b" * 32)
+        with mock.patch.object(d, "_track_weekly_ratio"), \
+                mock.patch.object(d, "_watch_reset_credits"), \
+                mock.patch.object(d, "_record_reset_events"), \
+                mock.patch(
+                    "codex_autoresume.ratelimits.fetch_quota_http",
+                    return_value=snap):
+            d._quota_snapshot(force=True)
+        self.assertIsNone(d._active_limit())
+        self.assertIsNone(t.last_reset_at)
+        self.assertEqual(d.state.quota_account, "b" * 32)
+        self.assertEqual(d.state.quota_plan, "plus")
+        self.assertIn("account_switch",
+                      [e["kind"] for e in d.state.event_log])
+
     def test_effective_snapshot_feeds_planner_goal_guard(self):
         # goal row with no reset time of its own: the effective snapshot is
         # what prevents the immediate Continue on a trailing 99%
@@ -276,10 +349,16 @@ class TestLimitStateRoundtrip(unittest.TestCase):
         st = WatcherState(state_path=path)
         st.limit_until_iso = "2026-10-26T15:38:00+08:00"
         st.limit_window = "primary"
+        st.quota_account = "acct1234"
+        st.quota_plan = "team"
+        st.limit_reconcile_blocked = True
         save_state(st)
         st2 = load_state(path)
         self.assertEqual(st2.limit_until_iso, st.limit_until_iso)
         self.assertEqual(st2.limit_window, "primary")
+        self.assertEqual(st2.quota_account, "acct1234")
+        self.assertEqual(st2.quota_plan, "team")
+        self.assertTrue(st2.limit_reconcile_blocked)
 
 
 if __name__ == "__main__":

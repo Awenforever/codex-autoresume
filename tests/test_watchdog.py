@@ -66,6 +66,47 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(out, "updating")
         self.assertEqual(started, [])
 
+    def test_hung_daemon_restarts_after_consecutive_failures(self):
+        d = tempfile.mkdtemp(prefix="cxr-wd-")
+        restarts = []
+        started = []
+        kw = dict(probe=lambda: False, lock_alive=lambda x: True,
+                  start_task=lambda n: started.append(n) or True,
+                  restart_task=lambda n: restarts.append(n) or True)
+        self.assertEqual(watchdog.check({}, d, **kw), "alive")
+        self.assertEqual(restarts, [])
+        self.assertTrue(os.path.exists(
+            os.path.join(d, "watchdog_state.json")))
+        self.assertEqual(watchdog.check({}, d, **kw), "restarted")
+        self.assertEqual(restarts, ["codex-autoresume"])
+        self.assertEqual(started, [])
+        self.assertFalse(os.path.exists(
+            os.path.join(d, "watchdog_state.json")))
+        with open(os.path.join(d, "watchdog.log"), encoding="utf-8") as f:
+            self.assertIn("panel unreachable for 2 checks", f.read())
+
+    def test_recovered_probe_clears_hung_counter(self):
+        d = tempfile.mkdtemp(prefix="cxr-wd-")
+        self.assertEqual(watchdog.check(
+            {}, d, probe=lambda: False, lock_alive=lambda x: True,
+            start_task=lambda n: True, restart_task=lambda n: True), "alive")
+        out = watchdog.check(
+            {}, d, probe=lambda: True, lock_alive=lambda x: True,
+            start_task=lambda n: True, restart_task=lambda n: True)
+        self.assertEqual(out, "ok")
+        self.assertFalse(os.path.exists(
+            os.path.join(d, "watchdog_state.json")))
+
+    def test_hung_restart_failure_is_reported(self):
+        d = tempfile.mkdtemp(prefix="cxr-wd-")
+        with open(os.path.join(d, "watchdog_state.json"), "w",
+                  encoding="utf-8") as f:
+            f.write('{"panel_fail_count": 1}')
+        out = watchdog.check(
+            {}, d, probe=lambda: False, lock_alive=lambda x: True,
+            start_task=lambda n: True, restart_task=lambda n: False)
+        self.assertEqual(out, "restart_failed")
+
     def test_stale_update_job_is_ignored(self):
         d = tempfile.mkdtemp(prefix="cxr-wd-")
         p = os.path.join(d, "update_job.json")

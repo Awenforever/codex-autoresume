@@ -410,3 +410,35 @@ watchdog`, which probes http://127.0.0.1:8765/api/status, skips when the
 daemon lock still names a live PID, and otherwise starts the main task via
 Start-ScheduledTask (logged to `watchdog.log`). Existing installs pick the
 watchdog up through the daemon startup runner-repair thread.
+
+## 15. Quota snapshot identity mismatch and resume storms (0.4.21)
+
+On 2026-12-31 the Codex desktop `auth.json` switched accounts/workspaces
+during the day (team `3f0e1b71` -> plus `ce08d2d4` at 15:47, back to team
+at 18:54). While the guard quota snapshot read the plus account's idle 0%
+primary window, the desktop app kept refusing goal `01a05ddb` with
+`usage limit` (reset ~+5h) - that thread's `creator_account_id` is NULL,
+so it could not be marked Other account. Two bugs turned that mismatch
+into a resume storm:
+
+1. `_on_identity_switch` cleared the first-hand limit evidence when the
+   snapshot identity changed, and
+2. `_reconcile_limit` cleared each new interruption block as soon as the
+   idle window's `resets_at` slid ~2 minutes past the interruption reset +
+   grace (an unused window reports `resets_at` approx now+5h on every poll).
+   The guard resumed again every ~3 minutes, appending 8 failed
+   usage-limit turns in 25 minutes until the per-thread daily cap stopped it.
+
+0.4.21 adds `limit_reconcile_blocked`: when a usage interruption records a
+limit and the current snapshot window shows <50% usage with a reset boundary
+at or before the interruption reset + 15 min, the snapshot is treated as
+contradicting first-hand evidence (event-logged as `quota_snapshot_mismatch`)
+and `_reconcile_limit` will not clear the block until it expires or the
+account identity switches. The last snapshot account/plan are persisted
+(`quota_account` / `quota_plan`) so an account switch across a daemon restart
+is still detected and logged. The watchdog now tracks consecutive failed
+panel probes while the daemon lock is alive (`watchdog_state.json`) and
+restarts the task after two such checks (a hung process used to look alive
+forever). News degradation/recovery also fires a Windows tray balloon and
+the `notify_command` hook (`news_source_degraded` / `news_source_recovered`,
+`[announcements] notify` default true).
