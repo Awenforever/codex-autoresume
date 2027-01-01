@@ -48,6 +48,8 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $target)
 $res = @()
 foreach ($e in $found) {
+    $cls = $e.Current.ClassName
+    if ($cls -match 'CaptionButton|TitleBar') { continue }
     $pattern = $null
     $invokable = $false
     try {
@@ -56,7 +58,7 @@ foreach ($e in $found) {
     } catch {}
     $res += @{ name = $e.Current.Name
                pid  = $e.Current.ProcessId
-               class = $e.Current.ClassName
+               class = $cls
                offscreen = $e.Current.IsOffscreen
                invokable = $invokable }
 }
@@ -117,8 +119,19 @@ $out | ConvertTo-Json -Compress
 '''
 
 _VISIBLE_PS = r'''
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CxrWin {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}
+"@
 $p = Get-Process -Name ChatGPT,codex -ErrorAction SilentlyContinue |
-     Where-Object { $_.MainWindowHandle -ne 0 }
+     Where-Object {
+         $h = $_.MainWindowHandle
+         $h -ne 0 -and [CxrWin]::IsWindowVisible($h) -and -not [CxrWin]::IsIconic($h)
+     }
 if ($p) { ($p | ForEach-Object { $_.Id.ToString() }) -join "," } else { "" }
 '''
 
@@ -139,7 +152,12 @@ def wake_app() -> dict:
 
 
 def visible_window() -> bool:
-    """True when the desktop app currently has a visible top-level window."""
+    """True when the desktop app has a visible, non-minimized window.
+
+    A minimized window keeps a non-zero MainWindowHandle but its UIA tree
+    exposes no clickable buttons, so it must count as unusable and be
+    woken (restored) like a hidden tray window.
+    """
     try:
         return bool(_run_ps(_VISIBLE_PS, timeout=15).strip())
     except Exception:
@@ -167,11 +185,12 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $target)
 $clicked = $false
 $detail = ""
-if ($found.Count -eq 0) {
-    $detail = "no matching Continue button (app window hidden or label changed)"
-}
+$skippedCaption = 0
+$skippedOffscreen = 0
 foreach ($e in $found) {
-    if (__REQUIRE_VISIBLE__ -and $e.Current.IsOffscreen) { continue }
+    $cls = $e.Current.ClassName
+    if ($cls -match 'CaptionButton|TitleBar') { $skippedCaption++; continue }
+    if (__REQUIRE_VISIBLE__ -and $e.Current.IsOffscreen) { $skippedOffscreen++; continue }
     try {
         $p = $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $p.Invoke()
@@ -180,6 +199,15 @@ foreach ($e in $found) {
         break
     } catch {
         $detail = "invoke failed: " + $_.Exception.Message
+    }
+}
+if (-not $clicked -and $detail -eq "") {
+    if ($found.Count -eq 0) {
+        $detail = "no matching Continue button (app window hidden or label changed)"
+    } elseif ($skippedCaption -gt 0 -and $skippedOffscreen -eq 0) {
+        $detail = "no matching Continue button (only window caption buttons matched)"
+    } else {
+        $detail = "no clickable Continue button (offscreen or uninvokable)"
     }
 }
 @{ clicked = $clicked; detail = $detail } | ConvertTo-Json -Compress

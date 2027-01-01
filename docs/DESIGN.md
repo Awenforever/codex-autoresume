@@ -501,3 +501,24 @@ appears. The behavior is controlled by `general.uia_wake_hidden`
 the installed package: same main PID, no duplicate process); it never
 clicks when the window is already visible or when another guarded goal
 is ambiguous.
+
+## 19. Minimized app window counts as hidden (0.4.25)
+
+0.4.24 woke a tray-hidden app when `visible_window()` reported no visible
+window, but a **minimized** ChatGPT window keeps `MainWindowHandle != 0`
+and `IsWindowVisible = true`, so `visible_window()` returned True and the
+wake path was skipped. UI Automation exposes no buttons for a minimized
+window (`find_continue_buttons()` returns empty), so the guard retried
+`resuming <thread>` every ~3 min indefinitely (observed 09:08-11:52 on
+2027-01-01) while the quota was available. `visible_window()` now also
+requires `not IsIconic(hwnd)` via user32 P/Invoke; a minimized window is
+treated as unusable, `wake_app()` restores it (live test: 4.06 s, same
+PID/hwnd) and the click retry runs normally.
+
+The same investigation found a second UIA collision: the maximized
+window's title-bar Restore control is exposed as a button named `恢复`
+(class `ChromeNodeCaptionButton`), which matched the generic candidate
+list and was clicked instead of a goal button (the 05:04 "click did not
+flip goal" case). `click_continue()` and the button probe now skip
+caption/title-bar classes, and report "only window caption buttons
+matched" instead of claiming a click.

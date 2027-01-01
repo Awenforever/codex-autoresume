@@ -239,6 +239,10 @@ class WakeHelpersTest(unittest.TestCase):
                 side_effect=subprocess.TimeoutExpired("powershell", 15)):
             self.assertFalse(uia.visible_window())
 
+    def test_visible_window_treats_minimized_as_unusable(self):
+        self.assertIn("IsWindowVisible", uia._VISIBLE_PS)
+        self.assertIn("IsIconic", uia._VISIBLE_PS)
+
 
 class SilentSpawnTest(unittest.TestCase):
     def test_uia_powershell_never_opens_a_console(self):
